@@ -153,7 +153,7 @@ export class AppleTVController {
     if (!this.target) {
       throw new AppleTVError(
         "not_configured",
-        "No Apple TV is configured. Set IPPYTV_APPLETV to the Apple TV's IP address or pyatv id.",
+        "No Apple TV is configured. Set IPPYTV_APPLETV to the Apple TV's IP address or pyatv id (in the Claude Desktop extension: its Apple TV setting).",
       );
     }
     let result: RunResult;
@@ -164,7 +164,7 @@ export class AppleTVController {
       if (failure.code === "ENOENT") {
         throw new AppleTVError(
           "not_installed",
-          "pyatv is not installed (atvremote was not found). Run `pipx install pyatv`, or set IPPYTV_ATVREMOTE to its path.",
+          "pyatv is not installed (atvremote was not found). Run `pipx install pyatv`, or set IPPYTV_ATVREMOTE to its path (in the Claude Desktop extension: its atvremote setting).",
         );
       }
       if (failure.killed || failure.signal || failure.code === "ETIMEDOUT") {
@@ -184,7 +184,7 @@ function classifyFailure(output: string, target: string): AppleTVError {
   if (/could not find|no device|device_not_found|not found any|no apple tv/.test(text)) {
     return new AppleTVError(
       "not_found",
-      "The Apple TV was not found on the network. Check IPPYTV_APPLETV, and that the Apple TV and the server are on the same network.",
+      "The Apple TV was not found on the network. Check IPPYTV_APPLETV (in the Claude Desktop extension: its Apple TV setting), and that the Apple TV and the server are on the same network.",
     );
   }
   if (/authentication|not supported|notimplemented|credentials|pair|not authorized|unauthorized/.test(text)) {

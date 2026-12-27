@@ -16,6 +16,8 @@ import {
   type ChannelCandidate,
   type RejectReason,
   type SetActivityParams,
+  type ShowMessageParams,
+  type ShowMessageResult,
 } from "./protocol.js";
 
 export const BRIDGE_VERSION = "0.1.0";
@@ -36,7 +38,7 @@ export interface AppLinkOptions {
   refreshTimeoutMs: number;
   /** How often an Apple TV waiting for approval checks whether its code has been approved. */
   pairPollMs: number;
-  /** `set_activity` is a small message with no work in the app. */
+  /** `set_activity` and `show_message` are small messages with no work in the app. */
   activityRequestTimeoutMs: number;
   /**
    * `diagnose_channel`: account status from `player_api` and, for the playing channel,
@@ -105,6 +107,18 @@ interface ActiveConnection {
 /** How sending "AI at work" to the app went. */
 export type ActivityPushOutcome = "shown" | "not_connected" | "unsupported" | "failed";
 
+/**
+ * How sending an assistant message to the app went. `superseded`: the app
+ * ignored it because a newer message was already on the TV.
+ */
+export type MessagePushOutcome = ActivityPushOutcome | "superseded";
+
+export interface MessagePushResult {
+  outcome: MessagePushOutcome;
+  /** Seconds until the app hides the message by itself; 0 when it was not shown. */
+  visibleSeconds: number;
+}
+
 /** Plain HTTP requests on the app port (e.g. `POST /app/live/segments`). */
 export type AppHttpHandler = (request: IncomingMessage, response: ServerResponse) => void;
 
@@ -144,6 +158,9 @@ export class AppLink extends EventEmitter {
   /** False when the connected app has answered `unsupported` to `set_activity`. */
   private activitySupported = true;
   private latestActivityPush: Promise<ActivityPushOutcome> = Promise.resolve("not_connected");
+  private messageSequence = 0;
+  /** False when the connected app has answered `unsupported` to `show_message`. */
+  private messageSupported = true;
   private readonly httpRoutes = new Map<string, AppHttpHandler>();
 
   constructor(
@@ -199,6 +216,35 @@ export class AppLink extends EventEmitter {
       }
       this.log(`set_activity failed: ${error instanceof Error ? error.message : String(error)}`);
       return "failed";
+    }
+  }
+
+  /**
+   * Shows a short assistant message on the TV. A message is an event, not a
+   * state: without a connected app nothing is queued for later. Errors are
+   * reported as an outcome and never thrown.
+   */
+  async showAssistantMessage(text: string): Promise<MessagePushResult> {
+    const notShown = (outcome: MessagePushOutcome): MessagePushResult => ({ outcome, visibleSeconds: 0 });
+    if (!this.isConnected) return notShown("not_connected");
+    if (!this.messageSupported) return notShown("unsupported");
+    const params: ShowMessageParams = { text, sequence: ++this.messageSequence };
+    const socket = this.active?.socket;
+    try {
+      const result = (await this.request("show_message", { ...params })) as Partial<ShowMessageResult> | null;
+      if (result?.shown !== true) return notShown("superseded");
+      const seconds = Number(result.visibleSeconds);
+      return { outcome: "shown", visibleSeconds: Number.isFinite(seconds) && seconds > 0 ? Math.ceil(seconds) : 0 };
+    } catch (error) {
+      if (error instanceof AppNotConnectedError) return notShown("not_connected");
+      if (error instanceof AppRequestError && error.code === "unsupported") {
+        if (this.active?.socket === socket) this.messageSupported = false;
+        this.log("IPPYTV does not know show_message (older app); assistant messages are not shown.");
+        return notShown("unsupported");
+      }
+      // Only the length: the text is the assistant's and may be personal.
+      this.log(`show_message (${text.length} characters) failed: ${error instanceof Error ? error.message : String(error)}`);
+      return notShown("failed");
     }
   }
 
@@ -323,6 +369,7 @@ export class AppLink extends EventEmitter {
       case "screenshot":
         return this.options.screenshotTimeoutMs;
       case "set_activity":
+      case "show_message":
       case "set_live_viewers":
         return this.options.activityRequestTimeoutMs;
       case "probe_channels":
@@ -612,6 +659,7 @@ export class AppLink extends EventEmitter {
     this.latestState = null;
     this.latestStateAt = null;
     this.activitySupported = true;
+    this.messageSupported = true;
     this.log(`App connected: ${device.name}.`);
     this.emit("connected", this.connection);
     // The app clears the indicator on every new connection; if the assistant

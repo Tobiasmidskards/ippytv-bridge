@@ -4,6 +4,7 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { afterEach, describe, expect, it } from "vitest";
 import { AppleTVController } from "../src/appleTV.js";
 import { AssistantActivity } from "../src/assistantActivity.js";
+import type { AppLinkOptions } from "../src/appLink.js";
 import { createMcpServer, SERVER_INSTRUCTIONS } from "../src/mcpServer.js";
 import type { AppForeground, Channel, ChannelCandidate, ProbeResult } from "../src/protocol.js";
 import { fakeRunner } from "./fakeRunner.js";
@@ -40,6 +41,7 @@ const EXPECTED_TOOLS = [
   "ippytv_screenshot",
   "ippytv_search_channels",
   "ippytv_set_favorite",
+  "ippytv_show_message",
   "ippytv_status",
   "ippytv_switch_profile",
   "ippytv_working_done",
@@ -116,9 +118,14 @@ function ippytvHandler(
 }
 
 async function setup(
-  options: { appleTV?: string; respond?: Parameters<typeof fakeRunner>[0]; activity?: AssistantActivity } = {},
+  options: {
+    appleTV?: string;
+    respond?: Parameters<typeof fakeRunner>[0];
+    activity?: AssistantActivity;
+    link?: Partial<AppLinkOptions>;
+  } = {},
 ) {
-  const env = await startLink({ pairPollMs: 20 }, options.activity);
+  const env = await startLink({ pairPollMs: 20, ...options.link }, options.activity);
   const fake = fakeRunner(options.respond);
   const appleTV = new AppleTVController({ target: options.appleTV, runner: fake.runner });
   const server = createMcpServer({
@@ -180,6 +187,19 @@ describe("MCP tools", () => {
     expect(start?.description).toContain("FIRST");
     expect(start?.description).toContain("ippytv_working_done");
     expect(tools.find((tool) => tool.name === "ippytv_working_done")?.description).toContain("LAST");
+    // The assistant is told when to write on the TV and what to say.
+    expect(SERVER_INSTRUCTIONS).toContain("ippytv_show_message");
+    const message = tools.find((tool) => tool.name === "ippytv_show_message")?.description ?? "";
+    expect(message).toContain("After you have put something on");
+    expect(message).toContain("ONE short message");
+    expect(message).toContain("what is on");
+    expect(message).toContain("why this one");
+    expect(message).toContain("at most 140");
+    expect(message).toContain("user's language");
+    expect(message).toContain("No ids, URLs");
+    expect(message).not.toMatch(/sport|football|match|premier|league|pay/i);
+    expect(tools.find((tool) => tool.name === "ippytv_play_channel")?.description).toContain("ippytv_show_message");
+    expect(tools.find((tool) => tool.name === "ippytv_find_alternatives")?.description).toContain("ippytv_show_message");
     const diagnose = tools.find((tool) => tool.name === "ippytv_diagnose_channel")?.description ?? "";
     expect(diagnose).toContain("A/V sync");
     expect(diagnose).toContain("out_of_sync");
@@ -1111,7 +1131,7 @@ describe("MCP tools: what the TV really shows", () => {
       via: "apple_tv_and_app",
       tv: { showing: "channel", onScreen: true },
       front: { inFront: true, launchedWith: "deep_link", woke: false },
-      message: "Now playing DR1 on the TV.",
+      message: "Now playing DR1 on the TV. Tell the people watching what is on and why with ippytv_show_message.",
     });
   });
 
@@ -1256,4 +1276,189 @@ describe("MCP tools: opening an app that is already in front", () => {
       expect(opened).toMatchObject({ appConnected: true, inFront });
     });
   }
+});
+
+describe("MCP tools: a short assistant message on the TV", () => {
+  let ctx: Awaited<ReturnType<typeof setup>>;
+  afterEach(async () => {
+    for (const response of ctx?.responses ?? []) {
+      expect(response).not.toMatch(/https?:\/\//);
+      expect(response).not.toContain(SECRET_USER);
+      expect(response).not.toContain(SECRET_PASS);
+    }
+    await ctx?.close();
+  });
+
+  /** Records every show_message the app receives and answers like a current IPPYTV. */
+  function messageApp(app: FakeApp, answer: (params: Message) => unknown = () => ({ shown: true, visibleSeconds: 9 })) {
+    const received: Message[] = [];
+    const fallback = ippytvHandler(app);
+    app.handler = (method, params) => {
+      if (method !== "show_message") return fallback(method, params);
+      received.push(params);
+      return { ok: true, result: answer(params) };
+    };
+    return received;
+  }
+
+  it("sends the trimmed text with increasing sequence numbers and says how long it stays", async () => {
+    ctx = await setup({ appleTV: "10.0.0.2" });
+    const { app } = await pairedApp(ctx.env.url, ctx.env.pairing);
+    const received = messageApp(app);
+
+    const first = await ctx.call("ippytv_show_message", { text: "  DR2: Deadline, live now. The UHD version did not respond.  " });
+    expect(first.isError).toBeFalsy();
+    expect(data(first)).toEqual({
+      shown: true,
+      visibleSeconds: 9,
+      message: "Shown on the TV. It disappears by itself after about 9 seconds.",
+    });
+    await ctx.call("ippytv_show_message", { text: "SVT1 is on." });
+    expect(received).toEqual([
+      { text: "DR2: Deadline, live now. The UHD version did not respond.", sequence: 1 },
+      { text: "SVT1 is on.", sequence: 2 },
+    ]);
+    // Text on the screen never wakes or controls the Apple TV.
+    expect(ctx.fake.calls).toHaveLength(0);
+  });
+
+  it("never lets an address reach the TV", async () => {
+    ctx = await setup();
+    const { app } = await pairedApp(ctx.env.url, ctx.env.pairing);
+    const received = messageApp(app);
+    await ctx.call("ippytv_show_message", { text: `DR1 is on from ${INTERNAL_STREAM} now.` });
+    expect(received[0]!.text).toBe("DR1 is on from [hidden address] now.");
+    expect(received[0]!.text).not.toContain(SECRET_PASS);
+  });
+
+  it("hides addresses without a scheme, with any scheme, and split by invisible characters", async () => {
+    ctx = await setup();
+    const { app } = await pairedApp(ctx.env.url, ctx.env.pairing);
+    const received = messageApp(app);
+    const texts = [
+      "DR1 is on, also at www.dr.dk/live.",
+      "SVT1 is on from rtsps://example.invalid/live/demo now.",
+      "NRK1 is on from https:\u200B//example.invalid/x now.",
+      "DR2 is on from https:\u200D//example.invalid/x now.",
+      "ZDF is on from srtp://example.invalid/zdf or xhttps://example.invalid/y.",
+      "The playlist is file:///Users/demo/TV/channels.m3u",
+      "Arte is on from foo://example.invalid/x now.",
+    ];
+    for (const text of texts) await ctx.call("ippytv_show_message", { text });
+    expect(received.map((message) => message.text)).toEqual([
+      "DR1 is on, also at [hidden address].",
+      "SVT1 is on from [hidden address] now.",
+      "NRK1 is on from [hidden address] now.",
+      "DR2 is on from [hidden address] now.",
+      "ZDF is on from [hidden address] or [hidden address]",
+      "The playlist is [hidden address]",
+      "Arte is on from [hidden address] now.",
+    ]);
+    for (const message of received) {
+      expect(message.text).not.toMatch(/example\.invalid|dr\.dk|Users|:\/\//);
+    }
+  });
+
+  it("turns line breaks and tabs into spaces so words stay apart", async () => {
+    ctx = await setup();
+    const { app } = await pairedApp(ctx.env.url, ctx.env.pairing);
+    const received = messageApp(app);
+    await ctx.call("ippytv_show_message", { text: "DR1\nviser nyheder." });
+    await ctx.call("ippytv_show_message", { text: "DR1\tviser" });
+    await ctx.call("ippytv_show_message", { text: "DR1 \u200B\r\n viser" });
+    expect(received.map((message) => message.text)).toEqual(["DR1 viser nyheder.", "DR1 viser", "DR1 viser"]);
+  });
+
+  it("drops invisible characters but keeps emoji joined, and refuses a text with nothing readable", async () => {
+    ctx = await setup();
+    const { app } = await pairedApp(ctx.env.url, ctx.env.pairing);
+    const received = messageApp(app);
+    await ctx.call("ippytv_show_message", { text: "DR1\u202E is on 👨\u200D👩\u200D👧" });
+    expect(received[0]!.text).toBe("DR1 is on 👨\u200D👩\u200D👧");
+
+    const empty = await ctx.call("ippytv_show_message", { text: "\u200B\u2060" });
+    expect(empty.isError).toBe(true);
+    expect(received).toHaveLength(1);
+  });
+
+  it("rejects an empty text and one longer than 140 characters before it reaches the app", async () => {
+    ctx = await setup();
+    const { app } = await pairedApp(ctx.env.url, ctx.env.pairing);
+    const received = messageApp(app);
+    expect((await ctx.call("ippytv_show_message", { text: "   " })).isError).toBe(true);
+    expect((await ctx.call("ippytv_show_message", { text: "a".repeat(141) })).isError).toBe(true);
+    expect((await ctx.call("ippytv_show_message", { text: "a".repeat(140) })).isError).toBeFalsy();
+    expect(received).toHaveLength(1);
+  });
+
+  it("says nothing was shown without the app, never wakes the TV, and does not show it later", async () => {
+    ctx = await setup({ appleTV: "10.0.0.2", respond: () => ({ stdout: "PowerState.Off" }) });
+    const result = await ctx.call("ippytv_show_message", { text: "NRK1 is on." });
+    expect(result.isError).toBeFalsy();
+    expect(data(result)).toEqual({
+      shown: false,
+      visibleSeconds: 0,
+      message: "IPPYTV is not connected, so nothing was shown. Messages are not saved for later.",
+    });
+    expect(ctx.fake.calls).toHaveLength(0);
+
+    const { app } = await pairedApp(ctx.env.url, ctx.env.pairing);
+    const received = messageApp(app);
+    await delay(100);
+    expect(received).toHaveLength(0);
+    expect(app.messages.some((message) => message.method === "show_message")).toBe(false);
+  });
+
+  it("tells the assistant to update an old app and does not ask it again on the same connection", async () => {
+    ctx = await setup();
+    const { app } = await pairedApp(ctx.env.url, ctx.env.pairing);
+    const methods: string[] = [];
+    const old = ippytvHandler(app);
+    app.handler = (method, params) => {
+      methods.push(method);
+      return old(method, params);
+    };
+    const first = await ctx.call("ippytv_show_message", { text: "DR1 is on." });
+    expect(first.isError).toBeFalsy();
+    expect(data(first)).toMatchObject({ shown: false, message: "The connected IPPYTV app is too old to show messages. Update the app." });
+    expect(data(await ctx.call("ippytv_show_message", { text: "DR2 is on." })).shown).toBe(false);
+    expect(methods.filter((method) => method === "show_message")).toHaveLength(1);
+  });
+
+  it("is honest when the app does not answer in time", async () => {
+    ctx = await setup({ link: { activityRequestTimeoutMs: 100 } });
+    const { app } = await pairedApp(ctx.env.url, ctx.env.pairing);
+    const fallback = ippytvHandler(app);
+    app.handler = (method, params) => (method === "show_message" ? null : fallback(method, params));
+    const result = await ctx.call("ippytv_show_message", { text: "DR1 is on." });
+    expect(result.isError).toBeFalsy();
+    expect(data(result)).toEqual({
+      shown: false,
+      visibleSeconds: 0,
+      message: "IPPYTV did not answer in time. The message was probably not shown.",
+    });
+  });
+
+  it("says so when the app ignored it for a newer message", async () => {
+    ctx = await setup();
+    const { app } = await pairedApp(ctx.env.url, ctx.env.pairing);
+    messageApp(app, () => ({ shown: false, visibleSeconds: 0 }));
+    const result = data(await ctx.call("ippytv_show_message", { text: "DR1 is on." }));
+    expect(result).toMatchObject({ shown: false, visibleSeconds: 0 });
+    expect(result.message).toContain("newer message");
+  });
+
+  it("does not claim anyone sees it while IPPYTV is not in front", async () => {
+    ctx = await setup();
+    const { app } = await pairedApp(ctx.env.url, ctx.env.pairing);
+    messageApp(app);
+    app.send({ type: "event", event: "state", data: stateFor(CHANNELS[0]!, "playing", "inactive") });
+    await delay(50);
+    const result = data(await ctx.call("ippytv_show_message", { text: "DR1 is on." }));
+    expect(result).toEqual({
+      shown: false,
+      visibleSeconds: 0,
+      message: "The app received it, but IPPYTV is not in front, so nobody sees it.",
+    });
+  });
 });

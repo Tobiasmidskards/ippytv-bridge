@@ -1,7 +1,14 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
-import { AppLink, AppNotConnectedError, AppRequestError, BRIDGE_VERSION, type ActivityPushOutcome } from "./appLink.js";
+import {
+  AppLink,
+  AppNotConnectedError,
+  AppRequestError,
+  BRIDGE_VERSION,
+  type ActivityPushOutcome,
+  type MessagePushResult,
+} from "./appLink.js";
 import {
   AppleTVController,
   AppleTVError,
@@ -34,7 +41,7 @@ import type {
   SetFavoriteResult,
   SwitchProfileResult,
 } from "./protocol.js";
-import { sanitizeText, sanitizeValue } from "./sanitize.js";
+import { sanitizeDisplayText, sanitizeText, sanitizeValue } from "./sanitize.js";
 import { describeTvPresence, type TvPresence } from "./tvPresence.js";
 
 export interface ToolTimeouts {
@@ -151,7 +158,7 @@ const readOnly = { readOnlyHint: true, openWorldHint: false } as const;
 
 /** Sent to the MCP client on connect, so the assistant knows how the TV shows that it is working. */
 export const SERVER_INSTRUCTIONS =
-  "IPPYTV runs on a shared TV that other people may be watching. As soon as a request involves the TV or IPPYTV, call ippytv_working_start before anything else, so the TV shows that an AI is in control. Call ippytv_working_done when you are finished, also after an error. Other tool calls keep the indicator alive; it disappears by itself if you forget.";
+  "IPPYTV runs on a shared TV that other people may be watching. As soon as a request involves the TV or IPPYTV, call ippytv_working_start before anything else, so the TV shows that an AI is in control. Call ippytv_working_done when you are finished, also after an error. Other tool calls keep the indicator alive; it disappears by itself if you forget. After you have put something on the TV, tell the people watching what it is and why with ippytv_show_message: one short sentence in their language.";
 
 const ACTIVITY_TOOLS = new Set(["ippytv_working_start", "ippytv_working_done"]);
 
@@ -220,6 +227,33 @@ const ACTIVITY_DONE_MESSAGES: Record<ActivityPushOutcome, string> = {
   failed: "Done. IPPYTV did not confirm it in time; the indicator disappears by itself when its time limit runs out.",
 };
 
+/** The longest assistant message the tool accepts: at most three lines on the TV. */
+export const MESSAGE_MAX_CHARACTERS = 140;
+
+export const SHOW_MESSAGE_DESCRIPTION = `Write a short message on the TV, on top of whatever is showing, so the people watching see what you put on and why. The TV writes it out word by word and hides it by itself after a few seconds. After you have put something on (a confirmed ippytv_play_channel, or a different version than asked for), send ONE short message: one sentence, about 60–110 characters, at most ${MESSAGE_MAX_CHARACTERS}, in the user's language. Say what is on (programme or channel, language or quality when it matters) and why this one, especially when it differs from what was asked or there were several options. No ids, URLs, markdown or emoji. Do not send one for status or read-only calls. A new message replaces the one on screen. Example: "DR2: Deadline, live now. The UHD version did not respond, so this is the best one in 1080p." Never wakes the Apple TV or opens the app; nothing is saved for later when IPPYTV is not connected.`;
+
+/** What the assistant may tell the user. `shown` is true only when someone can see it on the TV. */
+function messageAnswer(result: MessagePushResult, inFront: boolean | null): { shown: boolean; message: string } {
+  switch (result.outcome) {
+    case "shown":
+      if (inFront === false) {
+        return { shown: false, message: "The app received it, but IPPYTV is not in front, so nobody sees it." };
+      }
+      return {
+        shown: true,
+        message: `Shown on the TV. It disappears by itself after about ${result.visibleSeconds} seconds.`,
+      };
+    case "superseded":
+      return { shown: false, message: "IPPYTV did not show it, because a newer message is already on the TV." };
+    case "not_connected":
+      return { shown: false, message: "IPPYTV is not connected, so nothing was shown. Messages are not saved for later." };
+    case "unsupported":
+      return { shown: false, message: "The connected IPPYTV app is too old to show messages. Update the app." };
+    case "failed":
+      return { shown: false, message: "IPPYTV did not answer in time. The message was probably not shown." };
+  }
+}
+
 /** "AI is in control": never wakes the Apple TV and never opens the app. */
 function registerActivityTools({ server, appLink }: ToolContext): void {
   server.registerTool(
@@ -266,6 +300,34 @@ function registerActivityTools({ server, appLink }: ToolContext): void {
           active: false,
           message: ACTIVITY_DONE_MESSAGES[outcome],
         });
+      }),
+  );
+
+  server.registerTool(
+    "ippytv_show_message",
+    {
+      title: "Write a message on the TV",
+      description: SHOW_MESSAGE_DESCRIPTION,
+      inputSchema: {
+        text: z
+          .string()
+          .trim()
+          .min(1)
+          .max(MESSAGE_MAX_CHARACTERS)
+          .describe(`One sentence, at most ${MESSAGE_MAX_CHARACTERS} characters: what is on, and why this one`),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    },
+    ({ text }) =>
+      guarded(async () => {
+        const visible = sanitizeDisplayText(text).trim();
+        if (!visible) return failure("The text has nothing readable to show. Send one plain sentence.");
+        // A message is only text on the screen: it never wakes the Apple TV or opens the app.
+        const result = await appLink.showAssistantMessage(visible);
+        const foreground = appLink.state?.foreground;
+        const inFront = foreground === undefined ? null : foreground === "active";
+        const answer = messageAnswer(result, inFront);
+        return json({ shown: answer.shown, visibleSeconds: answer.shown ? result.visibleSeconds : 0, message: answer.message });
       }),
   );
 }
@@ -547,7 +609,7 @@ async function playConnected(context: ToolContext, channel: string, options: Pla
   if (outcome.matched) {
     const message =
       tv.onScreen === true
-        ? `Now playing ${resolved.name} on the TV.`
+        ? `Now playing ${resolved.name} on the TV. Tell the people watching what is on and why with ippytv_show_message.`
         : `Now playing ${resolved.name} in IPPYTV (this app version cannot confirm that it is in front on the TV; update IPPYTV).`;
     return json({ ...base, confirmed: true, message });
   }
@@ -590,7 +652,7 @@ function registerPlaybackTools(context: ToolContext): void {
     {
       title: "Play a channel",
       description:
-        "Show a channel full screen in IPPYTV on the Apple TV, by id (best) or by what the user said (\"dr one\", \"Danish DR1 HD\"). Works even when the Apple TV sleeps, IPPYTV is closed or shows the profile picker: it wakes the TV, opens the app and the most recently used profile by itself. Versions of the same channel (HD, RAW, backup …) are chosen automatically; say a marking such as \"DR1 raw\" to get that version. Waits for confirmed playback and reports the real result. If several different channels fit, nothing is played and the answer has ambiguous=true with candidates: pick one by id or ask the user. If playback fails or stutters: ippytv_diagnose_channel, then ippytv_find_alternatives, then play the recommended id and tell the user which version you chose.",
+        "Show a channel full screen in IPPYTV on the Apple TV, by id (best) or by what the user said (\"dr one\", \"Danish DR1 HD\"). Works even when the Apple TV sleeps, IPPYTV is closed or shows the profile picker: it wakes the TV, opens the app and the most recently used profile by itself. Versions of the same channel (HD, RAW, backup …) are chosen automatically; say a marking such as \"DR1 raw\" to get that version. Waits for confirmed playback and reports the real result. If several different channels fit, nothing is played and the answer has ambiguous=true with candidates: pick one by id or ask the user. If playback fails or stutters: ippytv_diagnose_channel, then ippytv_find_alternatives, then play the recommended id and tell the user which version you chose. Once a channel is confirmed on the TV, write one short sentence on the TV about what is on and why with ippytv_show_message.",
       inputSchema: { channel: z.string().min(1).max(200).describe("Channel id (c_…) or name, e.g. \"DR1\"") },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     },
@@ -608,7 +670,7 @@ function registerPlaybackTools(context: ToolContext): void {
             return await playConnected(context, channel, {
               via: "app",
               cannotBringToFront:
-                "The bridge cannot bring IPPYTV forward itself, because no Apple TV is configured (set IPPYTV_APPLETV). Ask the user to press back on the remote or open IPPYTV.",
+                "The bridge cannot bring IPPYTV forward itself, because no Apple TV is configured (set IPPYTV_APPLETV, or the Claude Desktop extension's Apple TV setting). Ask the user to press back on the remote or open IPPYTV.",
             });
           }
           // The channel starts first, so it is ready when the app comes forward.
@@ -619,7 +681,7 @@ function registerPlaybackTools(context: ToolContext): void {
         }
         if (!appleTV.isConfigured) {
           return failure(
-            "IPPYTV is not connected to the bridge and no Apple TV is configured (set IPPYTV_APPLETV), so the channel cannot be started.",
+            "IPPYTV is not connected to the bridge and no Apple TV is configured (set IPPYTV_APPLETV, or the Claude Desktop extension's Apple TV setting), so the channel cannot be started.",
           );
         }
         const launchedWith = await launchIPPYTV(context, buildPlayDeepLink(channel));
@@ -710,7 +772,7 @@ function registerDiagnosticTools({ server, appLink }: ToolContext): void {
     "ippytv_find_alternatives",
     {
       title: "Find a working version of a channel",
-      description: `Find other versions of the same channel (other groups, countries, qualities, backups), check up to ${MAX_PROBE_CHANNELS} of them without disturbing playback, and return them ranked with status and what sets them apart. "recommended" is the best working id: play it with ippytv_play_channel and tell the user which version you chose. Defaults to the playing channel.`,
+      description: `Find other versions of the same channel (other groups, countries, qualities, backups), check up to ${MAX_PROBE_CHANNELS} of them without disturbing playback, and return them ranked with status and what sets them apart. "recommended" is the best working id: play it with ippytv_play_channel and tell the user which version you chose, on the TV with ippytv_show_message. Defaults to the playing channel.`,
       inputSchema: {
         channel: z.string().min(1).max(200).optional().describe("Channel id (c_…) or name; omit for the playing channel"),
         probe: z.boolean().default(true).describe("Check the candidates (default true)"),
@@ -759,7 +821,7 @@ function registerDiagnosticTools({ server, appLink }: ToolContext): void {
           : recommended
             ? `${recommended.candidate.name} (${recommended.candidate.group}) appears to work${
                 recommended.probe?.status === "live" ? "" : " (could not be fully checked without playing)"
-              }. Play it with ippytv_play_channel and id ${recommended.candidate.id}, and tell the user which version you chose.`
+              }. Play it with ippytv_play_channel and id ${recommended.candidate.id}, and tell the user which version you chose with ippytv_show_message.`
             : held
               ? `${
                   probes?.note ??

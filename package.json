@@ -39,6 +39,7 @@
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "pack:mcpb": "node scripts/pack-mcpb.mjs",
     "prepare": "npm run build"
   },
   "dependencies": {
@@ -48,6 +49,7 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@anthropic-ai/mcpb": "2.1.2",
     "@types/node": "^22.20.7",
     "@types/ws": "^8.18.2",
     "typescript": "^7.0.2",

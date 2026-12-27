@@ -245,6 +245,7 @@ built-in TV schedule window is open on top of the channel list.
 | `set_favorite` | `{"channel":"<remote id or name>","favorite":true}` | `{"channel":Channel,"changed":true,"favoritesCount":n}` |
 | `refresh_library` | `{}` | `Refresh` |
 | `set_activity` | `{"active":true,"seconds":60,"sequence":7}` | `{"active":true,"expiresInSeconds":60}` |
+| `show_message` | `{"text":"DR2: Deadline, live now.","sequence":3}` | `{"shown":true,"visibleSeconds":9}` |
 | `set_live_viewers` | `{"active":true}` | `{"active":true,"sharing":true,"reason":null}` |
 
 `Profile` (never server, playlist address, username or password):
@@ -450,9 +451,11 @@ Rules in the app:
 (the MCP tools `ippytv_working_start` and `ippytv_working_done`). While
 `active` is `true`, the app on tvOS shows a living, Siri-like glow around the
 whole screen (without text) above everything else, including full-screen
-playback. It is drawn by a Metal shader in four narrow edge strips, sweeps in when
-turned on and retreats into the edge when turned off, and with Reduce Motion it
-stands still and only fades in and out. It never takes focus or input.
+playback. It is drawn by a Metal shader in four narrow edge strips, follows the
+screen's square corners, and moves in soft waves along the edge. When turned on,
+two light fronts run from the bottom centre up to the top; when turned off, the
+light drains into the four corners. With Reduce Motion it stands still and only
+fades in and out. It never takes focus or input.
 
 - Params: `active` (required; if it is missing, the answer is `bad_request`),
   `seconds` (remaining seconds as a relative duration, so clock differences
@@ -479,6 +482,45 @@ stands still and only fades in and out. It never takes focus or input.
   `active: false` when the state ends or expires.
 - If the app connects while the state is still active, the bridge sends
   `set_activity` with the remaining seconds.
+- Older apps answer `unsupported`. The bridge then does not ask again on that
+  connection, and the tool says the app needs an update, without failing.
+
+## Assistant message
+
+`show_message` writes one short sentence from the assistant on the TV (the MCP
+tool `ippytv_show_message`), for example what was put on and why. The app on
+tvOS shows it in a small dark card at the top of the screen (centred, or left
+of the player's signal panel when that is on), above
+everything else, including full-screen playback, lit by the same light as the
+glow. A soft front of light writes the text character by character in reading
+order, like a streamed AI answer; the whole text is laid out from the first
+frame, so lines never jump. The message stays a while and then
+disappears by itself. It never takes focus or input.
+
+- Params: `text` (required; missing, not a string, or empty after trimming
+  gives `bad_request`) and `sequence`. The bridge sends the whole text in one
+  request; the streamed reveal is the app's own animation.
+- Result: `{"shown":bool,"visibleSeconds":n}`. `visibleSeconds` is the number
+  of seconds until the message has gone again (writing plus reading time),
+  `0` when it was not shown.
+- `sequence` increases with every `show_message` from the bridge. The app
+  ignores a message whose `sequence` is not higher than the last one shown on
+  the connection and answers `shown: false`. It forgets the number on every new
+  connection.
+- A new message replaces the one on screen; there is no queue or history.
+- The app collapses whitespace and line breaks to single spaces, removes
+  control characters and cuts the text at 160 characters on a word boundary
+  with "…". The bridge accepts at most 140 characters, removes control and
+  invisible formatting characters (keeping the zero-width joiner inside emoji),
+  and replaces addresses, with any scheme or starting with `www.`, with
+  `[hidden address]` before sending. The app never logs the text.
+- Writing takes at most 2.5 seconds. The message then stays for
+  3 seconds + 1 second per 15 characters, at least 5 and at most 12 seconds.
+- The app clears the message when the connection to the bridge closes or is
+  rejected, when remote control is turned off, when the app goes to the
+  background, and when a new connection is approved.
+- A message is an event, not a state: the bridge does not queue it while the
+  app is not connected and never re-sends it after a reconnect.
 - Older apps answer `unsupported`. The bridge then does not ask again on that
   connection, and the tool says the app needs an update, without failing.
 

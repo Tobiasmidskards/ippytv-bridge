@@ -12,6 +12,9 @@ and why** (and finds a version of it that works), and **confirms that the
 channel is actually on the TV**, not hidden behind the screen saver.
 
 It works with Claude Desktop, Claude Code, ChatGPT and any other MCP client.
+In Claude Desktop it installs with one click: download
+[`ippytv-bridge.mcpb`](https://github.com/Tobiasmidskards/ippytv-bridge/releases/latest/download/ippytv-bridge.mcpb)
+and open it (see [Claude Desktop](#claude-desktop)).
 
 > **IPPYTV is only a player.** It does not provide, sell or recommend
 > channels. Use it with your own legal IPTV subscription or playlist.
@@ -42,9 +45,10 @@ The app ↔ bridge protocol is documented in [PROTOCOL.md](PROTOCOL.md).
 - An **Apple TV** (tvOS 17 or later) with [IPPYTV](https://apps.apple.com/app/id6807158447)
   and your own playlist or Xtream account already added in the app.
 - A **computer that stays on**, on the same home network as the Apple TV,
-  with **Node.js 22 or later**. The bridge is developed and used daily on
-  Linux. macOS should work but has not been tested (Bonjour there shares port
-  5353 with the system's mDNSResponder).
+  with **Node.js 22 or later** (not for the Claude Desktop extension: Claude
+  Desktop brings its own). The bridge is developed and used daily on Linux.
+  macOS should work but has not been tested (Bonjour there shares port 5353
+  with the system's mDNSResponder).
 - **pyatv** (optional, but needed to wake the Apple TV and open IPPYTV when it
   is not running).
 - An **MCP client**: Claude Code, Claude Desktop, ChatGPT or any other.
@@ -54,6 +58,10 @@ button names exactly as the app shows them, with an English translation, e.g.
 **Fjernstyring** (Remote control).
 
 ## Quick start
+
+> **Using Claude Desktop?** Install the bridge with one click instead of
+> steps 1, 3 and 4: see [Claude Desktop](#claude-desktop). Then continue with
+> step 2 (optional) and step 5.
 
 ### 1. Install the bridge
 
@@ -92,6 +100,10 @@ that user. Then tell the bridge which Apple TV to use:
 export IPPYTV_APPLETV=<apple-tv-ip>     # or the identifier from `atvremote scan`
 ```
 
+With the Claude Desktop extension, enter the address or identifier in the
+extension's settings (**Apple TV address or pyatv id**) instead: see
+[One-click install](#one-click-install).
+
 Without pyatv the assistant can still do everything while IPPYTV is open on
 the TV, but it cannot wake the TV or open the app.
 
@@ -122,16 +134,15 @@ prints the one URL to add to your MCP client, e.g.
 nothing else to copy. Treat the URL like a password. See
 [MCP clients](#mcp-clients) for Claude Code, ChatGPT and others.
 
-With Claude Desktop you need no URL: add the configuration in
-[Claude Desktop](#claude-desktop) instead, restart Claude Desktop and check
-that the `ippytv` server runs (Settings → Developer).
+With Claude Desktop you need no URL: install the extension in
+[Claude Desktop](#claude-desktop) instead.
 
 ### 5. Turn on remote control on the Apple TV
 
 Remote control is off by default. The bridge must be running while you pair
 and whenever the assistant controls the TV. With Claude Desktop that means
-Claude Desktop is open with the `ippytv` server running: the bridge listens
-for the Apple TV only while Claude Desktop runs it.
+Claude Desktop is open with the IPPYTV extension (or the `ippytv` server)
+enabled: the bridge listens for the Apple TV only while Claude Desktop runs it.
 
 1. Open IPPYTV and select **Profiler** (Profiles), the two-people icon at the
    top of the channel list.
@@ -172,8 +183,37 @@ bridge and you do not run `ippytv-bridge serve`.
 > Desktop's bridge cannot listen for the Apple TV on port 8787, fails with "address
 > already in use" (`EADDRINUSE`), and the `ippytv_*` tools never appear.
 
-Add this to `claude_desktop_config.json` (Settings → Developer → Edit Config)
-and restart Claude Desktop:
+#### One-click install
+
+The extension contains the bridge and everything it needs. You do not need
+to clone anything or install Node.js.
+
+1. Download [`ippytv-bridge.mcpb`](https://github.com/Tobiasmidskards/ippytv-bridge/releases/latest/download/ippytv-bridge.mcpb)
+   from the [latest release](https://github.com/Tobiasmidskards/ippytv-bridge/releases/latest).
+2. Double-click it, or drag it into Claude Desktop's window or its
+   Settings → Extensions, and select **Install**.
+3. Optionally enter the **Apple TV address or pyatv id** in the extension's
+   settings, after pairing pyatv in a terminal as in
+   [step 2](#2-pair-pyatv-with-the-apple-tv-optional-recommended). The bridge
+   finds `atvremote` by itself on `PATH` and in pipx's and Homebrew's usual
+   folders (`~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin`); pick the
+   file only if it is somewhere else. Both settings can stay empty: Claude can
+   then control IPPYTV while it is open on the TV, but not wake the TV.
+4. Turn on remote control on the Apple TV as in
+   [step 5](#5-turn-on-remote-control-on-the-apple-tv) and tell Claude the
+   code.
+
+If you used the manual setup before, remove the `ippytv` entry from
+`claude_desktop_config.json` first, or the two bridges collide on port 8787.
+An Apple TV you already paired stays paired: the extension uses the same
+state file (`~/.config/ippytv-bridge/state.json`). To update, download and
+install the newest file the same way.
+
+#### Manual setup
+
+Without the extension, clone and install the bridge as in
+[step 1](#1-install-the-bridge), then add this to `claude_desktop_config.json`
+(Settings → Developer → Edit Config) and restart Claude Desktop:
 
 ```json
 {
@@ -194,7 +234,9 @@ Use absolute paths, because Claude Desktop starts the server with a short
 `PATH`: `which node` and `which atvremote` show them, and the CLI is
 `dist/cli.js` in the folder you cloned.
 
-In stdio mode the bridge listens for the Apple TV only while Claude Desktop
+Check that the `ippytv` server runs (Settings → Developer).
+
+Either way, the bridge listens for the Apple TV only while Claude Desktop
 runs it, so keep Claude Desktop open while you pair the TV and while the
 assistant controls it. If the bridge should be reachable all the time, run
 `serve` as a service and use a client that supports HTTP instead.
@@ -237,9 +279,9 @@ only start local servers can use stdio as with Claude Desktop. A typical
 
 **The TV says no bridge was found** ("Ingen bro fundet på netværket").
 Check that `ippytv-bridge serve` is running (with Claude Desktop: that
-Claude Desktop is open and its `ippytv` server runs) and that the computer and the
-Apple TV are on the same network (not a guest network, and the computer's
-firewall allows TCP 8787 and mDNS on UDP 5353). Bonjour is off with
+Claude Desktop is open and the IPPYTV extension or its `ippytv` server runs)
+and that the computer and the Apple TV are on the same network (not a guest
+network, and the computer's firewall allows TCP 8787 and mDNS on UDP 5353). Bonjour is off with
 `IPPYTV_BRIDGE_MDNS=0`. You can always select **Indtast adresse manuelt**
 (Enter address manually) and type the computer's IP address, e.g.
 `<computer-ip>` (port 8787 is the default). Leave the code empty to get a code
@@ -257,7 +299,8 @@ bridge; both keep the pairing.
 pyatv is installed for the user running the bridge (`atvremote --version`),
 that `IPPYTV_APPLETV` is set, and that `atvremote -s <apple-tv-ip> power_state`
 works without asking for pairing. If it fails, run the `wizard` again as that
-user. For Claude Desktop, set `IPPYTV_ATVREMOTE` to the absolute path.
+user. For Claude Desktop, pick `atvremote` in the extension's settings, or set
+`IPPYTV_ATVREMOTE` to the absolute path in the manual setup.
 
 **The assistant says a channel is playing, but you see something else.**
 Ask it for `ippytv_status`: `tv.showing` says what is really on the screen
@@ -280,6 +323,7 @@ Ask it for `ippytv_status`: `tv.showing` says what is really on the screen
 | `ippytv_set_favorite` | Adds or removes a favourite. |
 | `ippytv_refresh_library` | Reloads the channel list and programme guide. |
 | `ippytv_working_start`, `ippytv_working_done` | Shows and hides the "AI working" glow on the TV. |
+| `ippytv_show_message` | Writes one short sentence on the TV, such as what was put on and why. |
 | `appletv_power`, `appletv_open_ippytv`, `appletv_remote` | Wake or sleep the Apple TV, bring IPPYTV forward, press remote buttons (pyatv). |
 | `ippytv_approve_device`, `ippytv_create_pairing_code` | Pair an Apple TV with the bridge. |
 
@@ -341,7 +385,8 @@ pyatv into `tv` in the answers from `ippytv_status`, `ippytv_play_channel`,
 ### "AI working" glow
 
 While the assistant works, the TV can show a living, glowing edge around the
-screen, like Siri on iPhone. There is no text, the programme stays
+screen, like Siri on iPhone, but square like the TV, with soft waves of light
+running along it. There is no text, the programme stays
 undisturbed, and everyone in the room can see that the assistant is changing
 the channel and that nothing is wrong with the TV.
 
@@ -359,6 +404,27 @@ last. If your client ignores server instructions, add to its system prompt:
 > When a request is about the TV or IPPYTV, call `ippytv_working_start` first
 > and `ippytv_working_done` when you are done (also after an error).
 
+### A short message on the TV
+
+After the assistant has put something on, it can tell the people watching
+what it chose and why, right on the TV: "DR2: Deadline, live now. The UHD
+version did not respond, so this is the best one in 1080p." A small card at
+the top of the screen, lit by the same light as the glow, writes the sentence
+out like a streamed AI answer, stays a few seconds and disappears by itself.
+
+- `ippytv_show_message` takes one sentence of at most 140 characters. A new
+  message replaces the one on screen. Addresses are removed before the text
+  reaches the TV.
+- It never wakes the Apple TV or opens the app. When IPPYTV is not connected,
+  nothing is shown and nothing is saved for later; the answer says so, and
+  also when IPPYTV is not in front.
+
+The server instructions and the play tool remind the client to send one. If
+your client ignores server instructions, add to its system prompt:
+
+> After you have put something on the TV, call `ippytv_show_message` once with
+> one short sentence in my language: what is on, and why this one.
+
 ## Configuration
 
 | Variable | Default | Meaning |
@@ -367,7 +433,7 @@ last. If your client ignores server instructions, add to its system prompt:
 | `IPPYTV_BRIDGE_MCP_HOST` / `_PORT` | `127.0.0.1` / `8788` | MCP over HTTP (`/mcp/<token>`). |
 | `IPPYTV_BRIDGE_APP_HOST` / `_PORT` | `0.0.0.0` / `8787` | Where IPPYTV connects (`/app`). |
 | `IPPYTV_APPLETV` | – | The Apple TV's IP address (`-s`) or pyatv identifier (`--id`). Without it only the app level is available. |
-| `IPPYTV_ATVREMOTE` | `atvremote` | Path to pyatv's `atvremote`. |
+| `IPPYTV_ATVREMOTE` | `atvremote` | Path to pyatv's `atvremote`. If it is not on `PATH`, the bridge also looks in `~/.local/bin` (pipx), `/opt/homebrew/bin` and `/usr/local/bin`. |
 | `IPPYTV_BRIDGE_STATE` | `~/.config/ippytv-bridge/state.json` | Paired devices (only SHA-256 of their tokens), MCP token and pending pairings, mode 0600. |
 | `IPPYTV_BRIDGE_MDNS` | `1` | `0` turns off the Bonjour announcement (`_ippytv-bridge._tcp`). The address must then be entered on the TV. |
 | `IPPYTV_BRIDGE_NAME` | `IPPYTV-bro på <hostname>` | The name the Apple TV shows. The default is Danish for "IPPYTV bridge on <hostname>". |
@@ -480,7 +546,7 @@ prints that address), or a TLS reverse proxy behind a login.
 
 ## Time limits
 
-Requests to the app: 10 seconds (`set_activity` 3 seconds; screenshot 12
+Requests to the app: 10 seconds (`set_activity` and `show_message` 3 seconds; screenshot 12
 seconds, because the app waits briefly for a video frame; catalogue lookups
 and `play_channel` 25 seconds, because right after launch the app waits up to
 20 seconds for the profile's channels; `probe_channels` 90 seconds for up to
@@ -502,6 +568,27 @@ npm test            # vitest: fake pyatv, real WebSockets on random ports
 npm run typecheck
 npm run build
 ```
+
+### Releasing
+
+The bridge is published to the [MCP Registry](https://registry.modelcontextprotocol.io)
+as `dk.hrmis/ippytv-bridge`, with the `.mcpb` file of a GitHub release as its
+package (`server.json`). A version can be published only once, so every
+release needs a new version.
+
+1. Set the new version: `npm version <version> --no-git-tag-version`
+   (`package.json` and `package-lock.json`), and by hand in `manifest.json`,
+   `server.json` (`version` and the `v<version>` in `packages[0].identifier`)
+   and `BRIDGE_VERSION` in `src/appLink.ts`. `npm test` fails if they differ.
+2. `npm run pack:mcpb` builds `ippytv-bridge.mcpb` from the lockfile's
+   production dependencies and writes its SHA-256 to `server.json`.
+3. `gh release create v<version> ippytv-bridge.mcpb --repo Tobiasmidskards/ippytv-bridge`.
+   Upload exactly this file: packing again gives a new hash, and clients
+   refuse a file whose hash differs from `server.json`.
+4. Commit `server.json`.
+5. Log in with the DNS key of `hrmis.dk` and publish:
+   `MCP_PRIVATE_KEY=… mcp-publisher login dns --domain hrmis.dk`, then
+   `mcp-publisher publish`.
 
 ## License
 

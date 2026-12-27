@@ -1,0 +1,80 @@
+{
+  "manifest_version": "0.3",
+  "name": "ippytv-bridge",
+  "display_name": "IPPYTV",
+  "version": "0.1.0",
+  "description": "Let Claude find, play, screenshot and diagnose your own live IPTV channels in IPPYTV on Apple TV.",
+  "long_description": "An MCP server that lets your AI assistant watch live TV with you on Apple TV. It works with the free IPPYTV app and knows your own channels and programme guide, starts a specific live channel by name (\"put DR1 on\"), takes a screenshot of what is really playing, video included, sees whether a channel stutters or is dead, and why, and confirms that the channel is actually on the TV, not hidden behind the screen saver.\n\nIPPYTV is only a player. It does not provide, sell or recommend channels. Use it with your own legal IPTV subscription or playlist.\n\nAfter installing, turn on remote control in IPPYTV on the Apple TV (Profiler → Administrer profiler → Fjernstyring, that is Profiles → Manage profiles → Remote control) and tell Claude the code the TV shows. Keep Claude Desktop open while Claude controls the TV. To let Claude also wake the Apple TV and open IPPYTV, install pyatv, pair it once with `atvremote wizard` in a terminal, and enter the Apple TV's address in this extension's settings. The setup guide is in the README.",
+  "author": {
+    "name": "Tobias Midskard Sørensen"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Tobiasmidskards/ippytv-bridge"
+  },
+  "homepage": "https://github.com/Tobiasmidskards/ippytv-bridge#readme",
+  "documentation": "https://github.com/Tobiasmidskards/ippytv-bridge#readme",
+  "support": "https://github.com/Tobiasmidskards/ippytv-bridge/issues",
+  "icon": "icon.png",
+  "server": {
+    "type": "node",
+    "entry_point": "dist/cli.js",
+    "mcp_config": {
+      "command": "node",
+      "args": ["${__dirname}/dist/cli.js", "stdio"],
+      "env": {
+        "IPPYTV_APPLETV": "${user_config.apple_tv}",
+        "IPPYTV_ATVREMOTE": "${user_config.atvremote}"
+      }
+    }
+  },
+  "tools": [
+    { "name": "ippytv_status", "description": "Bridge, app and Apple TV status, and what is really on the TV." },
+    { "name": "ippytv_list_groups", "description": "The channel groups in the active profile." },
+    { "name": "ippytv_list_channels", "description": "The channels in the active profile, favourites and recent." },
+    { "name": "ippytv_search_channels", "description": "Finds channels from everyday speech, or by what is on now." },
+    { "name": "ippytv_get_guide", "description": "Now and next for a channel." },
+    { "name": "ippytv_play_channel", "description": "Starts a live channel by name, waking the TV and opening IPPYTV if needed, and confirms it is on the TV." },
+    { "name": "ippytv_playback", "description": "Pause, play, stop, back." },
+    { "name": "ippytv_screenshot", "description": "A screenshot of what IPPYTV shows, video included." },
+    { "name": "ippytv_diagnose_channel", "description": "Why a channel does not play or stutters, with measurements and a report." },
+    { "name": "ippytv_probe_channels", "description": "Tests versions of a channel without interrupting what plays." },
+    { "name": "ippytv_find_alternatives", "description": "Finds and recommends another version of a channel that works." },
+    { "name": "ippytv_list_profiles", "description": "Lists the IPPYTV profiles." },
+    { "name": "ippytv_switch_profile", "description": "Switches the IPPYTV profile." },
+    { "name": "ippytv_set_favorite", "description": "Adds or removes a favourite." },
+    { "name": "ippytv_refresh_library", "description": "Reloads the channel list and programme guide." },
+    { "name": "ippytv_working_start", "description": "Shows the \"AI working\" glow around the TV picture." },
+    { "name": "ippytv_working_done", "description": "Hides the \"AI working\" glow." },
+    { "name": "ippytv_show_message", "description": "Writes one short sentence on the TV, such as what was put on and why." },
+    { "name": "appletv_power", "description": "Wakes or sleeps the Apple TV (pyatv)." },
+    { "name": "appletv_open_ippytv", "description": "Brings IPPYTV forward on the Apple TV (pyatv)." },
+    { "name": "appletv_remote", "description": "Presses Apple TV remote buttons (pyatv)." },
+    { "name": "ippytv_approve_device", "description": "Approves the Apple TV that shows a pairing code." },
+    { "name": "ippytv_create_pairing_code", "description": "Creates a one-time code for pairing an Apple TV by its address." }
+  ],
+  "keywords": ["apple-tv", "tvos", "iptv", "live-tv", "pyatv", "ippytv"],
+  "license": "MIT",
+  "compatibility": {
+    "platforms": ["darwin", "win32", "linux"],
+    "runtimes": {
+      "node": ">=22.0.0"
+    }
+  },
+  "user_config": {
+    "apple_tv": {
+      "type": "string",
+      "title": "Apple TV address or pyatv id (optional)",
+      "description": "Lets Claude wake the Apple TV and open IPPYTV when it is not running. Find the IP address or identifier with `atvremote scan`, and pair pyatv once with `atvremote -s <address> wizard` in a terminal. Leave empty to control IPPYTV only while it is open on the TV.",
+      "required": false,
+      "default": ""
+    },
+    "atvremote": {
+      "type": "file",
+      "title": "atvremote (pyatv) (optional)",
+      "description": "Path to pyatv's atvremote. Leave empty to look on PATH and in the usual pipx and Homebrew folders (~/.local/bin, /opt/homebrew/bin, /usr/local/bin).",
+      "required": false,
+      "default": ""
+    }
+  }
+}

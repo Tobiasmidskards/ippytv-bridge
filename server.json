@@ -1,0 +1,22 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "dk.hrmis/ippytv-bridge",
+  "title": "IPPYTV",
+  "description": "Let AI find, play, screenshot and diagnose your own live IPTV channels in IPPYTV on Apple TV",
+  "repository": {
+    "url": "https://github.com/Tobiasmidskards/ippytv-bridge",
+    "source": "github"
+  },
+  "websiteUrl": "https://github.com/Tobiasmidskards/ippytv-bridge#readme",
+  "version": "0.1.0",
+  "packages": [
+    {
+      "registryType": "mcpb",
+      "identifier": "https://github.com/Tobiasmidskards/ippytv-bridge/releases/download/v0.1.0/ippytv-bridge.mcpb",
+      "fileSha256": "2d12cb5e241ede14079a9ee3ad57e6635ce0695d68d003ccd97d933a7af04741",
+      "transport": {
+        "type": "stdio"
+      }
+    }
+  ]
+}

@@ -59,7 +59,7 @@ export function describeTvPresence(input: TvPresenceInput): TvPresence {
       showing: "unknown",
       message: input.appleTVConfigured
         ? "IPPYTV is not connected to the bridge, and it is unknown whether the Apple TV is on, so it cannot be seen what the TV shows."
-        : "IPPYTV is not connected to the bridge, and the bridge knows no Apple TV (IPPYTV_APPLETV), so it cannot see what the TV shows.",
+        : "IPPYTV is not connected to the bridge, and the bridge knows no Apple TV (IPPYTV_APPLETV, or the Claude Desktop extension's Apple TV setting), so it cannot see what the TV shows.",
     };
   }
 

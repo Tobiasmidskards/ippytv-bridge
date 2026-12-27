@@ -39,6 +39,7 @@ export type AppMethod =
   | "set_favorite"
   | "refresh_library"
   | "set_activity"
+  | "show_message"
   | "set_live_viewers";
 
 export type PlaybackAction = "play" | "pause" | "toggle" | "stop" | "back";
@@ -443,6 +444,21 @@ export interface ActivityResult {
   active: boolean;
   /** Seconds until the app hides the indicator on its own; null when it is hidden. */
   expiresInSeconds: number | null;
+}
+
+/** "Assistant message": a short text the app writes out word by word on the TV and then hides by itself. */
+export interface ShowMessageParams {
+  /** One short sentence, already free of addresses. The app collapses whitespace and cuts it at 160 characters. */
+  text: string;
+  /** Increases with every message; the app ignores a message that is not newer than the last one. */
+  sequence: number;
+}
+
+export interface ShowMessageResult {
+  /** False when the app ignored it: a newer message is already shown, or the app is no longer connected. */
+  shown: boolean;
+  /** Seconds until the message has gone again (writing plus reading time); 0 when it was not shown. */
+  visibleSeconds: number;
 }
 
 /**

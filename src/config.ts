@@ -1,6 +1,7 @@
+import { statSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { isIP } from "node:net";
-import { join } from "node:path";
+import { join, posix, win32 } from "node:path";
 
 export interface BridgeConfig {
   appHost: string;
@@ -38,9 +39,46 @@ function port(value: string | undefined, fallback: number, name: string): number
   return parsed;
 }
 
+/**
+ * An unexpanded `${…}` counts as not set: Claude Desktop passes a manifest placeholder such as
+ * `${user_config.apple_tv}` through literally when the user leaves an optional field empty.
+ */
 function text(value: string | undefined): string | undefined {
   const trimmed = value?.trim();
-  return trimmed ? trimmed : undefined;
+  if (!trimmed || /^\$\{[^}]*\}$/.test(trimmed)) return undefined;
+  return trimmed;
+}
+
+function isFile(path: string): boolean {
+  try {
+    return statSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The atvremote to run when IPPYTV_ATVREMOTE is not set. On PATH it stays the bare name, as
+ * before. Otherwise pipx's and Homebrew's default folders are tried, because Claude Desktop
+ * starts the bridge with a short PATH that lacks them (and macOS' file picker hides ~/.local).
+ */
+export function resolveAtvremote(
+  env: Env = process.env,
+  platform: NodeJS.Platform = process.platform,
+  exists: (path: string) => boolean = isFile,
+): string {
+  const windows = platform === "win32";
+  const path = windows ? win32 : posix;
+  const name = windows ? "atvremote.exe" : "atvremote";
+  const onPath = (env.PATH ?? env.Path ?? "")
+    .split(windows ? ";" : ":")
+    .some((dir) => dir.trim() !== "" && exists(path.join(dir.trim(), name)));
+  if (onPath) return "atvremote";
+  const home = (windows ? env.USERPROFILE : env.HOME)?.trim() || homedir();
+  const candidates = windows
+    ? [path.join(home, ".local", "bin", name)]
+    : [path.join(home, ".local", "bin", name), "/opt/homebrew/bin/atvremote", "/usr/local/bin/atvremote"];
+  return candidates.find((candidate) => exists(candidate)) ?? "atvremote";
 }
 
 /** Accepts English values and, for existing setups, the Danish nej/fra (off) and ja/til (on). */
@@ -71,7 +109,7 @@ export function loadConfig(env: Env = process.env, overrides: Partial<BridgeConf
     mcpPort: port(env.IPPYTV_BRIDGE_MCP_PORT, 8788, "IPPYTV_BRIDGE_MCP_PORT"),
     mcpToken: text(env.IPPYTV_BRIDGE_MCP_TOKEN),
     appleTV: text(env.IPPYTV_APPLETV),
-    atvremote: text(env.IPPYTV_ATVREMOTE) ?? "atvremote",
+    atvremote: text(env.IPPYTV_ATVREMOTE) ?? resolveAtvremote(env),
     appBundleId: text(env.IPPYTV_APP_BUNDLE_ID) ?? "dk.ippytv",
     statePath: text(env.IPPYTV_BRIDGE_STATE) ?? defaultStatePath(env),
     mdns: flag(env.IPPYTV_BRIDGE_MDNS, true),
