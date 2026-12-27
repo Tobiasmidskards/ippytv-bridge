@@ -1,5 +1,7 @@
 # ippytv-bridge
 
+[![ippytv-bridge MCP server](https://glama.ai/mcp/servers/saibotmidskard/ippytv-bridge/badges/score.svg)](https://glama.ai/mcp/servers/saibotmidskard/ippytv-bridge)
+
 **An MCP server that lets your AI assistant watch live TV with you on Apple TV.**
 Other Apple TV MCP servers can switch the TV on and off, open apps and press
 remote buttons. ippytv-bridge works with the [IPPYTV](https://apps.apple.com/app/id6807158447)
