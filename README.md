@@ -1,6 +1,8 @@
 # ippytv-bridge
 
 [![ippytv-bridge MCP server](https://glama.ai/mcp/servers/saibotmidskard/ippytv-bridge/badges/score.svg)](https://glama.ai/mcp/servers/saibotmidskard/ippytv-bridge)
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-tobiasmidskards-ippytv-bridge-f127c8d4/badge.svg)](https://www.tensorblock.co/mcp/servers/github-tobiasmidskards-ippytv-bridge-f127c8d4)
+
 
 **An MCP server that lets your AI assistant watch live TV with you on Apple TV.**
 Other Apple TV MCP servers can switch the TV on and off, open apps and press
