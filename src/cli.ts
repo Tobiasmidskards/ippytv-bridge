@@ -4,13 +4,16 @@ import { parseArgs } from "node:util";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { AppLink, BRIDGE_VERSION } from "./appLink.js";
 import { AppleTVController } from "./appleTV.js";
-import { loadConfig, validateMcpHttpConfig, type BridgeConfig } from "./config.js";
+import { loadConfig, loadHostedConfig, validateMcpHttpConfig, type BridgeConfig } from "./config.js";
 import { DeviceStore } from "./deviceStore.js";
 import { announceBridge, type MdnsPublisher } from "./discovery.js";
 import { mcpUrl, startMcpHttpServer, MCP_PATH } from "./httpServer.js";
 import { LiveShareService, liveUrls, startLiveViewerServer } from "./liveShare.js";
 import { createMcpServer } from "./mcpServer.js";
 import { PairingService } from "./pairing.js";
+import { HostedStore } from "./hosted/hostedStore.js";
+import { startHostedServer } from "./hosted/hostedServer.js";
+import { SubscriptionVerifier } from "./hosted/subscriptionVerifier.js";
 
 const USAGE = `ippytv-bridge ${BRIDGE_VERSION}
 
@@ -23,6 +26,7 @@ Usage:
   ippytv-bridge pair      Print a 6-digit one-time code for manual pairing (valid for 10 minutes)
   ippytv-bridge devices   List paired devices and Apple TVs waiting for approval
   ippytv-bridge revoke <id>  Remove a paired device
+  ippytv-bridge hosted    Hosted mode for many households with an IPPYTV Connect subscription (see "Hosted mode" in README.md)
 
 Flags (override environment variables):
   --app-host, --app-port, --mcp-host, --mcp-port, --live-host, --live-port, --state <file>, --apple-tv <ip|id>
@@ -119,6 +123,8 @@ async function main(): Promise<number> {
     process.stdout.write(`${USAGE}\n`);
     return command || values.help ? 0 : 1;
   }
+
+  if (command === "hosted") return runHosted();
 
   const config = loadConfig(process.env, {
     appHost: values["app-host"],
@@ -268,6 +274,41 @@ async function main(): Promise<number> {
       process.stderr.write(`Unknown command: ${command}\n\n${USAGE}\n`);
       return 1;
   }
+}
+
+/** `ippytv-bridge hosted`: configured only through IPPYTV_HOSTED_* environment variables. */
+async function runHosted(): Promise<number> {
+  let config: ReturnType<typeof loadHostedConfig>;
+  try {
+    config = loadHostedConfig(process.env);
+  } catch (error) {
+    process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
+    return 1;
+  }
+  const store = new HostedStore(config.statePath);
+  const verifier = new SubscriptionVerifier({
+    bundleId: config.bundleId,
+    appAppleId: config.appAppleId,
+    environments: config.environments,
+    productIds: config.productIds,
+  });
+  const hosted = await startHostedServer({
+    host: config.host,
+    port: config.port,
+    publicUrl: config.publicUrl,
+    store,
+    verifier,
+    trustProxy: config.trustProxy,
+    log,
+  });
+  // Neither the public URL with a token nor any household detail is logged.
+  log(
+    `Hosted mode on http://${config.host}:${hosted.port} (${store.size} households; environments: ${config.environments.join(", ")}). ` +
+      "Put an https reverse proxy on port 443 in front of it.",
+  );
+  await waitForSignal();
+  await hosted.stop();
+  return 0;
 }
 
 function waitForSignal(): Promise<void> {

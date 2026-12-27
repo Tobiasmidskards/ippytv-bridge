@@ -9,7 +9,9 @@ export type RejectReason =
   | "rate_limited"
   | "unknown_token"
   | "protocol"
-  | "replaced";
+  | "replaced"
+  /** Hosted mode: the IPPYTV Connect subscription is expired, revoked or not valid for this app. */
+  | "subscription_inactive";
 
 export type AppErrorCode =
   | "not_found"
@@ -564,6 +566,34 @@ export interface HelloMessage {
   appVersion?: string;
 }
 
+/**
+ * Hosted mode (IPPYTV Connect): the app proves its subscription with the StoreKit 2
+ * signed transaction (`Transaction.jwsRepresentation`) instead of a device token.
+ */
+export interface HostedHelloMessage {
+  type: "hosted_hello";
+  protocol: number;
+  signedTransaction: string;
+  deviceName?: string;
+  platform?: string;
+  appVersion?: string;
+}
+
+/** `POST /v1/connection` and `POST /v1/connection/rotate` on a hosted bridge. */
+export interface HostedConnectionRequest {
+  signedTransaction: string;
+}
+
+export interface HostedConnectionResponse {
+  /** The household's personal MCP address. A secret: never log it. */
+  mcpUrl: string;
+  /** Where the Apple TV app connects (`wss://…/app`). */
+  appUrl: string;
+  activeUntil: string;
+}
+
+export type HostedConnectionError = "bad_request" | "subscription_inactive" | "too_large" | "rate_limited";
+
 export interface ResponseMessage {
   type: "response";
   id: string;
@@ -588,7 +618,8 @@ export interface RequestMessage {
 
 export type BridgeToAppMessage =
   | { type: "paired"; token: string; deviceId: string }
-  | { type: "welcome"; deviceId: string; bridgeVersion: string }
+  /** `activeUntil` is sent only by a hosted bridge: when the subscription period ends. */
+  | { type: "welcome"; deviceId: string; bridgeVersion: string; activeUntil?: string }
   | { type: "rejected"; reason: RejectReason }
   | { type: "pairing_code"; code: string; expiresAt: string }
   | RequestMessage;

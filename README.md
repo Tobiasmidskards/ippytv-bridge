@@ -456,6 +456,7 @@ ippytv-bridge approve 123456   # approve the code the TV shows
 ippytv-bridge devices          # paired devices and Apple TVs waiting for approval
 ippytv-bridge revoke d_3f2a…   # remove a device; it is rejected at once
 ippytv-bridge live-url         # the "Live in browser" addresses (--rotate: new token)
+ippytv-bridge hosted           # hosted mode for many households (see "Hosted mode")
 ```
 
 ## Run as a service (systemd)
@@ -521,6 +522,51 @@ watch, over plain HTTP. Instead use Home Assistant's *Generic Camera* with the
 playlist as *Stream Source URL* (shown behind Home Assistant's own login), a
 VPN such as Tailscale (`ippytv-bridge live-url --live-host <tailscale-ip>`
 prints that address), or a TLS reverse proxy behind a login.
+
+## Hosted mode
+
+`ippytv-bridge hosted` runs one bridge for many households, for whoever offers
+IPPYTV Connect: the in-app subscription that gives users a ready-made
+connection to Claude or ChatGPT without running a server themselves. You do
+not need it for your own setup; `serve` and `stdio` above work as before, for
+free.
+
+How it differs from `serve`:
+
+- A household is one App Store subscription. The app proves it with the
+  StoreKit 2 signed transaction, which the bridge verifies offline against the
+  pinned Apple Root CA G3 (no App Store Server API key is needed). There is no
+  pairing, no pyatv and no live in browser.
+- Each household gets its own secret MCP address (`https://<host>/mcp/<token>`)
+  and its own app connection. One household's address or transaction never
+  reaches another household's Apple TV.
+- The hosted connection only works while IPPYTV is open on the Apple TV: it
+  cannot turn on the TV or open the app.
+- When the subscription period ends, the app connection is closed and every
+  tool answers that the subscription has ended. A renewal restores the same
+  address. Households are forgotten 90 days after their subscription ended.
+
+```sh
+IPPYTV_HOSTED_PUBLIC_URL=https://connect.example.com ippytv-bridge hosted
+```
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `IPPYTV_HOSTED_PUBLIC_URL` | – (required) | The public `https://` base address. It must use the default port 443: Claude connects to remote MCP servers only on 443. |
+| `IPPYTV_HOSTED_HOST` / `_PORT` | `127.0.0.1` / `8790` | Where the hosted bridge listens. Put an https reverse proxy in front that forwards everything (including WebSocket upgrades on `/app`) to it. |
+| `IPPYTV_HOSTED_STATE` | `~/.config/ippytv-bridge/hosted.json` | Households (a random id, the subscription key, the MCP token and the period end), mode 0600. |
+| `IPPYTV_HOSTED_ENVIRONMENTS` | `Production,Sandbox` | Accepted App Store environments. `Sandbox` covers TestFlight. |
+| `IPPYTV_HOSTED_PRODUCT_IDS` | `dk.ippytv.connect.monthly` | Accepted subscription product ids, comma-separated. |
+| `IPPYTV_HOSTED_TRUST_PROXY` | `0` | `1` reads the client address for rate limiting from `X-Forwarded-For`. Only behind your own proxy. |
+
+Endpoints on the one address: `POST /v1/connection` and
+`POST /v1/connection/rotate` (the app fetches or replaces its MCP address),
+`/app` (the Apple TV's WebSocket), `POST /mcp/<token>` (MCP), and
+`GET /health`. See "Hosted bridge" in [PROTOCOL.md](PROTOCOL.md).
+
+The hosted bridge never logs MCP tokens, signed transactions, transaction ids
+or full addresses, and never stores screenshots: they pass through memory to
+the MCP client only.
 
 ## Security
 

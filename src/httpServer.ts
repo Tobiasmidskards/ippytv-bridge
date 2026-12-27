@@ -75,22 +75,81 @@ export function originAllowed(origin: string | undefined): boolean {
   }
 }
 
-function sendJSON(response: ServerResponse, status: number, message: string, code = -32000): void {
+export function sendJSON(response: ServerResponse, status: number, message: string, code = -32000): void {
   if (response.headersSent) return;
   response.writeHead(status, { "content-type": "application/json" });
   response.end(JSON.stringify({ jsonrpc: "2.0", error: { code, message }, id: null }));
 }
 
-async function readBody(request: IncomingMessage): Promise<unknown> {
+/** Reads a JSON body; throws `too_large` past the limit and a SyntaxError for invalid JSON. */
+export async function readBody(request: IncomingMessage, limit = MAX_BODY_BYTES): Promise<unknown> {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of request) {
     const buffer = chunk as Buffer;
     size += buffer.length;
-    if (size > MAX_BODY_BYTES) throw new Error("too_large");
+    if (size > limit) throw new Error("too_large");
     chunks.push(buffer);
   }
   return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+}
+
+/**
+ * Answers one authorized MCP POST statelessly: its own server/transport instance per
+ * request. Shared by the self-hosted and the hosted bridge.
+ */
+export async function serveMcpPost(
+  request: IncomingMessage,
+  response: ServerResponse,
+  createMcp: () => McpServer,
+  log: Logger,
+): Promise<void> {
+  let body: unknown;
+  try {
+    body = await readBody(request);
+  } catch (error) {
+    const tooLarge = error instanceof Error && error.message === "too_large";
+    sendJSON(response, tooLarge ? 413 : 400, tooLarge ? "Request too large" : "Invalid JSON", -32700);
+    return;
+  }
+
+  const mcp = createMcp();
+  const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
+  response.on("close", () => {
+    void transport.close();
+    void mcp.close();
+  });
+  try {
+    await mcp.connect(transport);
+    await transport.handleRequest(request, response, body);
+  } catch (error) {
+    log(`MCP error: ${error instanceof Error ? error.message : String(error)}`);
+    sendJSON(response, 500, "Internal error", -32603);
+  }
+}
+
+/**
+ * The token candidates an MCP request carries: the path `/mcp/<token>`, the query
+ * `?token=` and the Bearer header. `isMcpPath` is false for every other path.
+ */
+export function mcpTokenCandidates(
+  rawUrl: string | undefined,
+  authorization: string | undefined,
+): { isMcpPath: boolean; candidates: string[] } {
+  const url = new URL(rawUrl ?? "/", "http://bridge.invalid");
+  const path = url.pathname.replace(/\/+$/, "");
+  const candidates: string[] = [];
+  if (path !== MCP_PATH) {
+    if (!path.startsWith(`${MCP_PATH}/`) || path.slice(MCP_PATH.length + 1).includes("/")) {
+      return { isMcpPath: false, candidates };
+    }
+    candidates.push(decodeURIComponent(path.slice(MCP_PATH.length + 1)));
+  }
+  const queryToken = url.searchParams.get("token");
+  if (queryToken) candidates.push(queryToken);
+  const bearer = /^Bearer\s+(.+)$/i.exec(authorization ?? "")?.[1]?.trim();
+  if (bearer) candidates.push(bearer);
+  return { isMcpPath: true, candidates: candidates.filter((candidate) => candidate.length > 0) };
 }
 
 /**
@@ -125,28 +184,7 @@ export async function startMcpHttpServer(options: McpHttpOptions): Promise<{ ser
       return;
     }
 
-    let body: unknown;
-    try {
-      body = await readBody(request);
-    } catch (error) {
-      const tooLarge = error instanceof Error && error.message === "too_large";
-      sendJSON(response, tooLarge ? 413 : 400, tooLarge ? "Request too large" : "Invalid JSON", -32700);
-      return;
-    }
-
-    const mcp = options.createServer();
-    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
-    response.on("close", () => {
-      void transport.close();
-      void mcp.close();
-    });
-    try {
-      await mcp.connect(transport);
-      await transport.handleRequest(request, response, body);
-    } catch (error) {
-      log(`MCP error: ${error instanceof Error ? error.message : String(error)}`);
-      sendJSON(response, 500, "Internal error", -32603);
-    }
+    await serveMcpPost(request, response, options.createServer, log);
   });
 
   await new Promise<void>((resolve, reject) => {

@@ -88,7 +88,75 @@ The bridge's replies:
 - `welcome`: the token is valid.
 - `rejected` is followed by a close. `reason` is one of
   `invalid_code`, `expired`, `rate_limited`, `unknown_token`, `protocol`,
-  `replaced` (a newer connection from the same device took over; close code 4000).
+  `replaced` (a newer connection from the same device took over; close code 4000),
+  and, from a hosted bridge only, `subscription_inactive` (see below; close code
+  4003). Every other rejection closes with 4003 too. An app that does not know a
+  reason treats it as unknown.
+
+### Hosted bridge (IPPYTV Connect)
+
+A hosted bridge (`ippytv-bridge hosted`) serves many households from one
+process. A household is one App Store subscription to IPPYTV Connect: there is
+no pairing, and the app proves the subscription with the StoreKit 2 signed
+transaction (`Transaction.jwsRepresentation`) of its current entitlement
+instead of a device token. The app connects to `wss://<public host>/app` and
+sends, within 5 seconds:
+
+```json
+{"type":"hosted_hello","protocol":1,"signedTransaction":"<JWS>","deviceName":"Apple TV","platform":"tvOS","appVersion":"1.1.0"}
+```
+
+The bridge verifies the transaction offline: the certificate chain up to the
+pinned Apple Root CA G3 with Apple's OIDs, the ES256 signature, the app's bundle
+id, an allowed environment (`Production` or `Sandbox`, never `Xcode` or
+`LocalTesting`), an allowed product id, no revocation, and an `expiresDate` in
+the future. The household is `environment` + `originalTransactionId`, which is
+stable across renewals and the same on every device signed in with the Apple ID
+that bought it. Replies:
+
+```json
+{"type":"welcome","deviceId":"h_x9Kq…","bridgeVersion":"0.1.0","activeUntil":"2027-01-27T12:00:00.000Z"}
+{"type":"rejected","reason":"subscription_inactive"}
+```
+
+- `welcome.activeUntil` (only sent by a hosted bridge) is when the subscription
+  period ends. `deviceId` is a random household id.
+- `subscription_inactive`: the transaction is expired, revoked, not signed by
+  Apple for this app and product, or for a disabled environment. The bridge
+  also sends it, and closes with 4003, on an open connection when
+  `activeUntil` passes. The app should then read its entitlements again: with a
+  newer active transaction it reconnects with that one (a renewal); otherwise
+  it shows that the subscription has ended and does not retry.
+- A second connection for the same household replaces the first (`replaced`).
+
+After `welcome` everything is protocol v1 as described here, except that a
+hosted bridge never sends `set_live_viewers` (no live in browser) and never
+uses pyatv.
+
+The phone and the TV get the household's personal MCP address over HTTPS on
+the same host:
+
+```
+POST /v1/connection          {"signedTransaction":"<JWS>"}
+POST /v1/connection/rotate   {"signedTransaction":"<JWS>"}
+```
+
+```json
+{"mcpUrl":"https://<public host>/mcp/<token>","appUrl":"wss://<public host>/app","activeUntil":"2027-01-27T12:00:00.000Z"}
+```
+
+- `rotate` issues a new MCP token; the old address is rejected (401) at once.
+- Errors: `400 {"error":"bad_request"}` (not JSON or no `signedTransaction`),
+  `403 {"error":"subscription_inactive"}`, `413 {"error":"too_large"}` (the body
+  limit is 64 KB), `429 {"error":"rate_limited"}` (per client address).
+- The same transaction (or a renewal of it, from any device of the household)
+  always returns the same `mcpUrl` until it is rotated.
+- `mcpUrl` is a secret: anyone who has it can control the household's IPPYTV
+  while the app is connected. Never log it.
+
+On `POST /mcp/<token>` an unknown or rotated token gets 401. For a household
+whose subscription has ended, MCP still answers, but every tool returns an
+error saying that the IPPYTV Connect subscription has ended.
 
 The bridge keeps one active app connection at a time. It sends a WebSocket ping
 every 20 seconds and drops a connection that has not answered for 45 seconds.
@@ -340,7 +408,10 @@ seconds. It is `info` and attributed to the app when the app reconnected by itse
 before the buffer ran dry and the viewer noticed nothing; `warning` and attributed
 to the provider when the buffer ran dry or the new connection did not start) and
 `live_buffer` (`info`: how many seconds behind live the player starts, and the
-target buffer). `report` has the section "Udbyder eller app" (provider or app),
+target buffer) and `playback_settings` (`info`: the settings the channel runs with
+– standard or learned from earlier sessions on this device, how soon a stalled
+playlist is reconnected, the target buffer, a learned engine, and on Apple TV the
+display frame rate that was requested or that "Match Content" is off). `report` has the section "Udbyder eller app" (provider or app),
 which weighs the provider's measured errors against the app's own
 (`multiple_players`, measurement gaps from the main thread, display refresh rate,
 audio output).

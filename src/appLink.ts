@@ -1,4 +1,4 @@
-import { createHash, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -164,7 +164,8 @@ export class AppLink extends EventEmitter {
   private readonly httpRoutes = new Map<string, AppHttpHandler>();
 
   constructor(
-    private readonly pairing: PairingService,
+    /** Null in hosted mode, where the gateway authenticates the socket before `attach`. */
+    private readonly pairing: PairingService | null,
     options: Partial<AppLinkOptions> = {},
     private readonly log: Logger = () => {},
     activity: AssistantActivity = new AssistantActivity(),
@@ -282,9 +283,50 @@ export class AppLink extends EventEmitter {
     });
     this.httpServer = server;
     this.wss = wss;
+    this.startHeartbeat();
+    return (server.address() as AddressInfo).port;
+  }
+
+  private startHeartbeat(): void {
+    if (this.pingTimer) return;
     this.pingTimer = setInterval(() => this.heartbeat(), this.options.pingIntervalMs);
     this.pingTimer.unref();
-    return (server.address() as AddressInfo).port;
+  }
+
+  /**
+   * Hosted mode: takes over a socket that the gateway has already authenticated
+   * (and answered with `welcome`). From here on it behaves exactly like a paired
+   * connection: requests, state events, heartbeat and `replaced`.
+   */
+  attach(socket: WebSocket, device: PairedDevice, appVersion: string | null): void {
+    this.startHeartbeat();
+    socket.on("error", () => {});
+    socket.on("pong", () => {
+      if (this.active?.socket === socket) this.active.lastPongAt = Date.now();
+    });
+    socket.on("close", () => {
+      if (this.active?.socket === socket) {
+        this.log(`App disconnected: ${this.active.device.name}.`);
+        this.dropActive(new AppNotConnectedError("The connection to IPPYTV was lost."));
+      }
+    });
+    socket.on("message", (data: RawData, isBinary: boolean) => {
+      if (this.active?.socket !== socket || isBinary) return;
+      const message = parseJSON(data);
+      if (message) this.handleAppMessage(message);
+    });
+    // No device token in hosted mode; segment uploads are not offered there.
+    this.activate(socket, device, appVersion, randomBytes(32).toString("base64url"));
+  }
+
+  /** Ends the active connection with `rejected` (e.g. `subscription_inactive`), close code 4003. */
+  rejectActive(reason: RejectReason, message: string): void {
+    const active = this.active;
+    if (!active) return;
+    this.send(active.socket, { type: "rejected", reason });
+    active.socket.close(4003, reason);
+    setTimeout(() => active.socket.terminate(), 1_000).unref();
+    this.dropActive(new AppNotConnectedError(message));
   }
 
   async stop(): Promise<void> {
@@ -315,7 +357,7 @@ export class AppLink extends EventEmitter {
   uploadAuthorization(token: string): UploadAuthorization {
     const active = this.isConnected ? this.active : null;
     if (active && token.length > 0 && timingSafeEqual(tokenDigest(token), active.tokenDigest)) return "connected";
-    return this.pairing.findDevice(token) ? "not_connected" : "unknown_token";
+    return this.pairing?.findDevice(token) ? "not_connected" : "unknown_token";
   }
 
   get isConnected(): boolean {
@@ -526,7 +568,7 @@ export class AppLink extends EventEmitter {
       if (awaitingApproval) return;
       if (!authenticated) {
         clearTimeout(authTimer);
-        if (message?.type === "pair_request" && message.protocol === PROTOCOL_VERSION) {
+        if (message?.type === "pair_request" && message.protocol === PROTOCOL_VERSION && this.pairing) {
           awaitingApproval = true;
           this.awaitApproval(socket, message, () => {
             awaitingApproval = false;
@@ -550,6 +592,8 @@ export class AppLink extends EventEmitter {
    * the connection waits (at most 10 minutes) until the owner approves the code.
    */
   private awaitApproval(socket: WebSocket, message: Record<string, unknown>, onApproved: () => void): void {
+    const pairing = this.pairing;
+    if (!pairing) return;
     const deviceName = typeof message.deviceName === "string" ? message.deviceName : undefined;
     const platform = typeof message.platform === "string" ? message.platform : undefined;
     const appVersion = typeof message.appVersion === "string" ? message.appVersion.slice(0, 40) : null;
@@ -558,7 +602,7 @@ export class AppLink extends EventEmitter {
       socket.close(4003, reason);
       setTimeout(() => socket.terminate(), 1_000).unref();
     };
-    const request = this.pairing.createRequest(deviceName, platform);
+    const request = pairing.createRequest(deviceName, platform);
     if (!request.ok) {
       this.log(`Pairing request rejected (${request.reason}).`);
       reject(request.reason);
@@ -577,10 +621,10 @@ export class AppLink extends EventEmitter {
       if (finished) return;
       if (socket.readyState !== WebSocket.OPEN) {
         stop();
-        this.pairing.cancelRequest(request.id);
+        pairing.cancelRequest(request.id);
         return;
       }
-      const status = this.pairing.completeRequest(request.id);
+      const status = pairing.completeRequest(request.id);
       if (status.status === "pending") return;
       stop();
       if (status.status === "gone") {
@@ -596,7 +640,7 @@ export class AppLink extends EventEmitter {
     socket.once("close", () => {
       if (finished) return;
       stop();
-      this.pairing.cancelRequest(request.id);
+      pairing.cancelRequest(request.id);
     });
   }
 
@@ -610,7 +654,7 @@ export class AppLink extends EventEmitter {
       setTimeout(() => socket.terminate(), 1_000).unref();
       return null;
     };
-    if (!message || message.protocol !== PROTOCOL_VERSION) return reject("protocol");
+    if (!message || message.protocol !== PROTOCOL_VERSION || !this.pairing) return reject("protocol");
     const deviceName = typeof message.deviceName === "string" ? message.deviceName : undefined;
     const platform = typeof message.platform === "string" ? message.platform : undefined;
     const appVersion = typeof message.appVersion === "string" ? message.appVersion.slice(0, 40) : null;
@@ -738,7 +782,8 @@ function tokenDigest(token: string): Buffer {
   return createHash("sha256").update(token, "utf8").digest();
 }
 
-function parseJSON(data: RawData): Record<string, unknown> | null {
+/** A WebSocket text frame as a JSON object, or null. */
+export function parseJSON(data: RawData): Record<string, unknown> | null {
   try {
     const text = Array.isArray(data) ? Buffer.concat(data).toString("utf8") : data.toString();
     const parsed: unknown = JSON.parse(text);

@@ -71,12 +71,32 @@ export const DEFAULT_TOOL_TIMEOUTS: ToolTimeouts = {
 /** At most this many channels are probed per call (sequential manifest GETs in the app). */
 export const MAX_PROBE_CHANNELS = 5;
 
+/** Hosted mode (IPPYTV Connect): the household's subscription, looked up on every call. */
+export interface HostedSubscription {
+  /** ISO time the subscription period ends. */
+  activeUntil(): string;
+  isActive(): boolean;
+}
+
 export interface BridgeServices {
   appLink: AppLink;
+  /** In hosted mode an unconfigured controller: the hosted bridge can never reach the Apple TV. */
   appleTV: AppleTVController;
-  pairing: PairingService;
+  /** Absent in hosted mode, where there is no pairing. */
+  pairing?: PairingService | null;
+  /** Set for hosted mode: no pairing, pyatv or live-in-browser tools and texts. */
+  hosted?: HostedSubscription;
   timeouts?: Partial<ToolTimeouts>;
 }
+
+export const HOSTED_NOT_CONNECTED_HINT =
+  'IPPYTV is not connected right now. This hosted connection (IPPYTV Connect) only works while IPPYTV is open on the Apple TV with IPPYTV Connect turned on under Profiles → Remote control ("Fjernstyring"). It cannot turn on the Apple TV or open IPPYTV: ask the user to turn on the TV and open IPPYTV, then try again.';
+
+export const HOSTED_SUBSCRIPTION_ENDED =
+  "The IPPYTV Connect subscription for this household has ended. Renew it in IPPYTV, or use the free self-hosted bridge.";
+
+const HOSTED_CANNOT_BRING_FORWARD =
+  "This hosted connection cannot bring IPPYTV forward. Ask the user to close what lies on top (for example press back on the remote, or pick their user in tvOS).";
 
 const NOT_CONNECTED_HINT =
   'IPPYTV is not connected to the bridge. Check that IPPYTV is open on the Apple TV, that Remote control ("Fjernstyring") is enabled in Profiles → Manage profiles, and that the Apple TV can reach the bridge on the same network. If an Apple TV is configured, appletv_open_ippytv can open the app; then try again.';
@@ -89,20 +109,20 @@ function failure(message: string): CallToolResult {
   return { content: [{ type: "text", text: sanitizeText(message) }], isError: true };
 }
 
-function describeError(error: unknown): string {
+function describeError(error: unknown, notConnectedHint = NOT_CONNECTED_HINT): string {
   if (error instanceof AppNotConnectedError) {
-    return error.message === new AppNotConnectedError().message ? NOT_CONNECTED_HINT : `${error.message} ${NOT_CONNECTED_HINT}`;
+    return error.message === new AppNotConnectedError().message ? notConnectedHint : `${error.message} ${notConnectedHint}`;
   }
   if (error instanceof AppRequestError || error instanceof AppleTVError) return error.message;
   return `Unexpected error: ${error instanceof Error ? error.message : String(error)}`;
 }
 
 /** Runs a handler and turns every error into a readable tool result. */
-async function guarded(handler: () => Promise<CallToolResult>): Promise<CallToolResult> {
+async function guardedWith(notConnectedHint: string, handler: () => Promise<CallToolResult>): Promise<CallToolResult> {
   try {
     return await handler();
   } catch (error) {
-    return failure(describeError(error));
+    return failure(describeError(error, notConnectedHint));
   }
 }
 
@@ -150,7 +170,12 @@ interface ToolContext {
   server: McpServer;
   appLink: AppLink;
   appleTV: AppleTVController;
-  pairing: PairingService;
+  pairing: PairingService | null;
+  hosted: HostedSubscription | null;
+  /** What to tell the assistant when the app is not connected. */
+  notConnectedHint: string;
+  /** Runs a handler and turns every error into a readable tool result. */
+  guarded: (handler: () => Promise<CallToolResult>) => Promise<CallToolResult>;
   timeouts: ToolTimeouts;
 }
 
@@ -159,6 +184,18 @@ const readOnly = { readOnlyHint: true, openWorldHint: false } as const;
 /** Sent to the MCP client on connect, so the assistant knows how the TV shows that it is working. */
 export const SERVER_INSTRUCTIONS =
   "IPPYTV runs on a shared TV that other people may be watching. As soon as a request involves the TV or IPPYTV, call ippytv_working_start before anything else, so the TV shows that an AI is in control. Call ippytv_working_done when you are finished, also after an error. Other tool calls keep the indicator alive; it disappears by itself if you forget. After you have put something on the TV, tell the people watching what it is and why with ippytv_show_message: one short sentence in their language.";
+
+/** Hosted mode: the same, plus what a hosted connection can and cannot do. */
+export const HOSTED_SERVER_INSTRUCTIONS = `${SERVER_INSTRUCTIONS} This is a hosted IPPYTV Connect connection: it controls IPPYTV only while the app is open on the Apple TV. It cannot turn on the Apple TV, open IPPYTV or press remote keys; when IPPYTV is not connected, ask the user to open IPPYTV on the Apple TV.`;
+
+/** Hosted mode: once the household's subscription has ended, every tool says so instead of acting. */
+function requireActiveSubscription(server: McpServer, hosted: HostedSubscription): void {
+  type Callback = (...args: unknown[]) => unknown;
+  const register = server.registerTool.bind(server) as unknown as (name: string, config: unknown, callback: Callback) => unknown;
+  const gated = (name: string, config: unknown, callback: Callback) =>
+    register(name, config, async (...args: unknown[]) => (hosted.isActive() ? callback(...args) : failure(HOSTED_SUBSCRIPTION_ENDED)));
+  (server as unknown as { registerTool: typeof gated }).registerTool = gated;
+}
 
 const ACTIVITY_TOOLS = new Set(["ippytv_working_start", "ippytv_working_done"]);
 
@@ -186,16 +223,24 @@ function keepActivityAlive(server: McpServer, activity: AssistantActivity): void
 }
 
 export function createMcpServer(services: BridgeServices): McpServer {
+  const hosted = services.hosted ?? null;
   const server = new McpServer(
     { name: "ippytv-bridge", version: BRIDGE_VERSION },
-    { instructions: SERVER_INSTRUCTIONS },
+    { instructions: hosted ? HOSTED_SERVER_INSTRUCTIONS : SERVER_INSTRUCTIONS },
   );
+  // Installed first, so at call time the subscription check runs before anything else
+  // and an ended subscription never touches the TV's indicator.
+  if (hosted) requireActiveSubscription(server, hosted);
   keepActivityAlive(server, services.appLink.activity);
+  const notConnectedHint = hosted ? HOSTED_NOT_CONNECTED_HINT : NOT_CONNECTED_HINT;
   const context: ToolContext = {
     server,
     appLink: services.appLink,
     appleTV: services.appleTV,
-    pairing: services.pairing,
+    pairing: hosted ? null : (services.pairing ?? null),
+    hosted,
+    notConnectedHint,
+    guarded: (handler) => guardedWith(notConnectedHint, handler),
     timeouts: { ...DEFAULT_TOOL_TIMEOUTS, ...services.timeouts },
   };
   registerActivityTools(context);
@@ -204,7 +249,7 @@ export function createMcpServer(services: BridgeServices): McpServer {
   registerDiagnosticTools(context);
   registerLibraryTools(context);
   registerScreenAndPairingTools(context);
-  registerAppleTVTools(context);
+  if (!hosted) registerAppleTVTools(context);
   return server;
 }
 
@@ -255,7 +300,7 @@ function messageAnswer(result: MessagePushResult, inFront: boolean | null): { sh
 }
 
 /** "AI is in control": never wakes the Apple TV and never opens the app. */
-function registerActivityTools({ server, appLink }: ToolContext): void {
+function registerActivityTools({ server, appLink, guarded }: ToolContext): void {
   server.registerTool(
     "ippytv_working_start",
     {
@@ -334,13 +379,15 @@ function registerActivityTools({ server, appLink }: ToolContext): void {
 
 /** Status and channel catalog: needs the app connection and never turns on the TV. */
 function registerCatalogTools(context: ToolContext): void {
-  const { server, appLink, appleTV, pairing, timeouts } = context;
+  const { server, appLink, appleTV, pairing, hosted, guarded, notConnectedHint, timeouts } = context;
   server.registerTool(
     "ippytv_status",
     {
       title: "IPPYTV status",
       description:
-        "Show what the TV shows right now and what IPPYTV is doing. `tv` is the truth about the TV: onScreen=true only when IPPYTV is in front; showing is channel (the channel is on the TV with picture), ippytv (IPPYTV in front on another screen), covered (the screen saver, tvOS' user picker or Control Center lies over IPPYTV), not_in_front (home screen, another app, or remote control off), apple_tv_off (asleep) or unknown. Never tell the user something plays on the TV unless tv.showing is channel. Also: connection, screen, profile, what IPPYTV plays (channel, Now/Next, playing/paused/failed) and Apple TVs waiting for approval. Call this first.",
+        `Show what the TV shows right now and what IPPYTV is doing. \`tv\` is the truth about the TV: onScreen=true only when IPPYTV is in front; showing is channel (the channel is on the TV with picture), ippytv (IPPYTV in front on another screen), covered (the screen saver, tvOS' user picker or Control Center lies over IPPYTV), not_in_front (home screen, another app, or remote control off), apple_tv_off (asleep) or unknown. Never tell the user something plays on the TV unless tv.showing is channel. Also: connection, screen, profile, what IPPYTV plays (channel, Now/Next, playing/paused/failed) and ${
+        hosted ? "until when the IPPYTV Connect subscription runs" : "Apple TVs waiting for approval"
+      }. Call this first.`,
       annotations: readOnly,
     },
     () =>
@@ -357,23 +404,36 @@ function registerCatalogTools(context: ToolContext): void {
             appleTVError = describeError(error);
           }
         }
-        const pendingApprovals = pairing.pendingApprovals();
-        const tv = describeTvPresence({
+        const pendingApprovals = pairing?.pendingApprovals() ?? [];
+        const presence = describeTvPresence({
           appConnected: connection !== null,
           state: appLink.state,
           appleTVConfigured: appleTV.isConfigured,
           powerState: appleTVPower,
         });
+        const tv =
+          hosted && !connection
+            ? { ...presence, message: "IPPYTV is not connected, so it cannot be seen what the TV shows." }
+            : presence;
+        const device = connection ? { id: connection.deviceId, name: connection.deviceName } : null;
         return json({
           tv,
-          bridge: {
-            version: BRIDGE_VERSION,
-            appConnected: connection !== null,
-            device: connection ? { id: connection.deviceId, name: connection.deviceName } : null,
-            appleTVConfigured: appleTV.isConfigured,
-            ...(appleTVPower ? { appleTVPower } : {}),
-            ...(appleTVError ? { appleTVError } : {}),
-          },
+          bridge: hosted
+            ? {
+                version: BRIDGE_VERSION,
+                mode: "hosted",
+                appConnected: connection !== null,
+                device,
+                subscription: { active: hosted.isActive(), activeUntil: hosted.activeUntil() },
+              }
+            : {
+                version: BRIDGE_VERSION,
+                appConnected: connection !== null,
+                device,
+                appleTVConfigured: appleTV.isConfigured,
+                ...(appleTVPower ? { appleTVPower } : {}),
+                ...(appleTVError ? { appleTVError } : {}),
+              },
           app: appLink.state,
           assistantActivity: activityStatus(appLink.activity),
           ...(pendingApprovals.length > 0
@@ -383,7 +443,7 @@ function registerCatalogTools(context: ToolContext): void {
                   "An Apple TV is waiting for approval. Ask the user for the code shown on the TV and call ippytv_approve_device with it.",
               }
             : {}),
-          ...(connection ? {} : { hint: NOT_CONNECTED_HINT }),
+          ...(connection ? {} : { hint: notConnectedHint }),
         });
       }),
   );
@@ -631,7 +691,9 @@ async function playConnected(context: ToolContext, channel: string, options: Pla
       ? `${resolved.name} has started in IPPYTV, but is not on the TV.`
       : `${resolved.name} is selected in IPPYTV, but is not on the TV.`;
     const triedToBringForward = front !== null || frontError !== null;
-    const hint = options.cannotBringToFront ?? (triedToBringForward ? FRONT_ATTEMPTED_HINT : STILL_COVERED_HINT);
+    const hint =
+      options.cannotBringToFront ??
+      (context.hosted ? HOSTED_CANNOT_BRING_FORWARD : triedToBringForward ? FRONT_ATTEMPTED_HINT : STILL_COVERED_HINT);
     const help = [frontError, hint].filter(Boolean).join(" ");
     return json({ ...base, confirmed: false, message: `${what} ${tv.message} ${help}` });
   }
@@ -645,14 +707,18 @@ async function playConnected(context: ToolContext, channel: string, options: Pla
 
 
 function registerPlaybackTools(context: ToolContext): void {
-  const { server, appLink, appleTV } = context;
+  const { server, appLink, appleTV, hosted, guarded, notConnectedHint } = context;
   const { timeouts } = context;
   server.registerTool(
     "ippytv_play_channel",
     {
       title: "Play a channel",
       description:
-        "Show a channel full screen in IPPYTV on the Apple TV, by id (best) or by what the user said (\"dr one\", \"Danish DR1 HD\"). Works even when the Apple TV sleeps, IPPYTV is closed or shows the profile picker: it wakes the TV, opens the app and the most recently used profile by itself. Versions of the same channel (HD, RAW, backup …) are chosen automatically; say a marking such as \"DR1 raw\" to get that version. Waits for confirmed playback and reports the real result. If several different channels fit, nothing is played and the answer has ambiguous=true with candidates: pick one by id or ask the user. If playback fails or stutters: ippytv_diagnose_channel, then ippytv_find_alternatives, then play the recommended id and tell the user which version you chose. Once a channel is confirmed on the TV, write one short sentence on the TV about what is on and why with ippytv_show_message.",
+        `Show a channel full screen in IPPYTV on the Apple TV, by id (best) or by what the user said ("dr one", "Danish DR1 HD"). ${
+          hosted
+            ? "Needs IPPYTV open on the Apple TV (this hosted connection cannot wake the TV or open the app); from the profile picker it opens the most recently used profile by itself."
+            : "Works even when the Apple TV sleeps, IPPYTV is closed or shows the profile picker: it wakes the TV, opens the app and the most recently used profile by itself."
+        } Versions of the same channel (HD, RAW, backup …) are chosen automatically; say a marking such as "DR1 raw" to get that version. Waits for confirmed playback and reports the real result. If several different channels fit, nothing is played and the answer has ambiguous=true with candidates: pick one by id or ask the user. If playback fails or stutters: ippytv_diagnose_channel, then ippytv_find_alternatives, then play the recommended id and tell the user which version you chose. Once a channel is confirmed on the TV, write one short sentence on the TV about what is on and why with ippytv_show_message.`,
       inputSchema: { channel: z.string().min(1).max(200).describe("Channel id (c_…) or name, e.g. \"DR1\"") },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     },
@@ -666,11 +732,12 @@ function registerPlaybackTools(context: ToolContext): void {
           if (foreground !== "inactive" && foreground !== "background") {
             return await playConnected(context, channel, { via: "app" });
           }
-          if (!appleTV.isConfigured) {
+          if (hosted || !appleTV.isConfigured) {
             return await playConnected(context, channel, {
               via: "app",
-              cannotBringToFront:
-                "The bridge cannot bring IPPYTV forward itself, because no Apple TV is configured (set IPPYTV_APPLETV, or the Claude Desktop extension's Apple TV setting). Ask the user to press back on the remote or open IPPYTV.",
+              cannotBringToFront: hosted
+                ? HOSTED_CANNOT_BRING_FORWARD
+                : "The bridge cannot bring IPPYTV forward itself, because no Apple TV is configured (set IPPYTV_APPLETV, or the Claude Desktop extension's Apple TV setting). Ask the user to press back on the remote or open IPPYTV.",
             });
           }
           // The channel starts first, so it is ready when the app comes forward.
@@ -679,6 +746,7 @@ function registerPlaybackTools(context: ToolContext): void {
             bringToFront: () => bringIPPYTVToFront(context, foreground),
           });
         }
+        if (hosted) return failure(notConnectedHint);
         if (!appleTV.isConfigured) {
           return failure(
             "IPPYTV is not connected to the bridge and no Apple TV is configured (set IPPYTV_APPLETV, or the Claude Desktop extension's Apple TV setting), so the channel cannot be started.",
@@ -721,11 +789,11 @@ function registerPlaybackTools(context: ToolContext): void {
       guarded(async () => {
         if (appLink.isConnected) return json(await appLink.request("playback", { action }));
         const key = actionToKey[action];
-        if (!appleTV.isConfigured || !key) {
+        if (hosted || !appleTV.isConfigured || !key) {
           return failure(
-            action === "stop"
-              ? `"stop" needs IPPYTV to be connected to the bridge. ${NOT_CONNECTED_HINT}`
-              : NOT_CONNECTED_HINT,
+            action === "stop" && !hosted
+              ? `"stop" needs IPPYTV to be connected to the bridge. ${notConnectedHint}`
+              : notConnectedHint,
           );
         }
         await appleTV.press(key);
@@ -740,7 +808,7 @@ function registerPlaybackTools(context: ToolContext): void {
 }
 
 /** Troubleshooting and alternative versions of a channel. */
-function registerDiagnosticTools({ server, appLink }: ToolContext): void {
+function registerDiagnosticTools({ server, appLink, guarded }: ToolContext): void {
   server.registerTool(
     "ippytv_diagnose_channel",
     {
@@ -844,7 +912,7 @@ function registerDiagnosticTools({ server, appLink }: ToolContext): void {
 }
 
 /** Profiles, favourites and refresh: the same paths as the buttons in the app. */
-function registerLibraryTools({ server, appLink }: ToolContext): void {
+function registerLibraryTools({ server, appLink, guarded }: ToolContext): void {
   server.registerTool(
     "ippytv_list_profiles",
     {
@@ -941,7 +1009,7 @@ function registerLibraryTools({ server, appLink }: ToolContext): void {
 }
 
 function registerScreenAndPairingTools(context: ToolContext): void {
-  const { server, appLink, appleTV, pairing, timeouts } = context;
+  const { server, appLink, appleTV, guarded, timeouts } = context;
   server.registerTool(
     "ippytv_screenshot",
     {
@@ -988,6 +1056,10 @@ function registerScreenAndPairingTools(context: ToolContext): void {
         return { content };
       }),
   );
+
+  // Hosted mode has no pairing: the subscription is the authorisation.
+  const pairing = context.pairing;
+  if (!pairing) return;
 
   server.registerTool(
     "ippytv_create_pairing_code",
@@ -1054,7 +1126,7 @@ function registerScreenAndPairingTools(context: ToolContext): void {
 }
 
 function registerAppleTVTools(context: ToolContext): void {
-  const { server, appLink, appleTV, timeouts } = context;
+  const { server, appLink, appleTV, guarded, timeouts } = context;
   server.registerTool(
     "appletv_power",
     {

@@ -1,7 +1,7 @@
 import { statSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { isIP } from "node:net";
-import { join, posix, win32 } from "node:path";
+import { dirname, join, posix, win32 } from "node:path";
 
 export interface BridgeConfig {
   appHost: string;
@@ -149,4 +149,70 @@ export function validateMcpHttpConfig(config: Pick<BridgeConfig, "mcpHost" | "mc
     return `IPPYTV_BRIDGE_MCP_TOKEN is too short (at least ${MIN_MCP_TOKEN_LENGTH} characters). ${hint}`;
   }
   return null;
+}
+
+/** Hosted mode (`ippytv-bridge hosted`): one process for many IPPYTV Connect households. */
+export interface HostedConfig {
+  /** The public https base, e.g. https://connect.example.com (no trailing slash). */
+  publicUrl: string;
+  host: string;
+  port: number;
+  statePath: string;
+  environments: ("Production" | "Sandbox")[];
+  productIds: string[];
+  /** Trust X-Forwarded-For for rate limiting (only behind your own reverse proxy). */
+  trustProxy: boolean;
+  bundleId: string;
+  appAppleId: number;
+}
+
+export const DEFAULT_HOSTED_PRODUCT_ID = "dk.ippytv.connect.monthly";
+export const IPPYTV_APP_APPLE_ID = 6807158447;
+
+function list(value: string | undefined): string[] | undefined {
+  const items = value
+    ?.split(",")
+    .map((item) => item.trim())
+    .filter(Boolean);
+  return items && items.length > 0 ? items : undefined;
+}
+
+/**
+ * Reads and validates the hosted configuration. Throws with a readable message
+ * when it must not start. The public URL must be https on the default port:
+ * Claude connects to remote MCP servers only on port 443.
+ */
+export function loadHostedConfig(env: Env = process.env): HostedConfig {
+  const rawUrl = text(env.IPPYTV_HOSTED_PUBLIC_URL);
+  if (!rawUrl) throw new Error("IPPYTV_HOSTED_PUBLIC_URL is missing (the public https address, e.g. https://connect.example.com).");
+  let url: URL;
+  try {
+    url = new URL(rawUrl);
+  } catch {
+    throw new Error("IPPYTV_HOSTED_PUBLIC_URL is not a valid URL.");
+  }
+  if (url.protocol !== "https:") throw new Error("IPPYTV_HOSTED_PUBLIC_URL must start with https://.");
+  if (url.port !== "") {
+    throw new Error("IPPYTV_HOSTED_PUBLIC_URL must use the default https port 443: Claude only connects to remote MCP servers on 443.");
+  }
+  if (url.search || url.hash || url.username || url.password) {
+    throw new Error("IPPYTV_HOSTED_PUBLIC_URL must be a plain base address without query, fragment or login.");
+  }
+  const environments = list(env.IPPYTV_HOSTED_ENVIRONMENTS) ?? ["Production", "Sandbox"];
+  for (const environment of environments) {
+    if (environment !== "Production" && environment !== "Sandbox") {
+      throw new Error(`IPPYTV_HOSTED_ENVIRONMENTS accepts only Production and Sandbox (got "${environment}").`);
+    }
+  }
+  return {
+    publicUrl: `${url.origin}${url.pathname.replace(/\/+$/, "")}`,
+    host: text(env.IPPYTV_HOSTED_HOST) ?? "127.0.0.1",
+    port: port(env.IPPYTV_HOSTED_PORT, 8790, "IPPYTV_HOSTED_PORT"),
+    statePath: text(env.IPPYTV_HOSTED_STATE) ?? join(dirname(defaultStatePath(env)), "hosted.json"),
+    environments: environments as HostedConfig["environments"],
+    productIds: list(env.IPPYTV_HOSTED_PRODUCT_IDS) ?? [DEFAULT_HOSTED_PRODUCT_ID],
+    trustProxy: flag(env.IPPYTV_HOSTED_TRUST_PROXY, false),
+    bundleId: text(env.IPPYTV_APP_BUNDLE_ID) ?? "dk.ippytv",
+    appAppleId: IPPYTV_APP_APPLE_ID,
+  };
 }
